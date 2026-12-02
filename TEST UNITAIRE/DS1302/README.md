@@ -44,6 +44,32 @@ Ce comportement est commandé directement dans `ds1302_test.ino` par :
 
 Après une première initialisation réussie, vérifier que l'ordinateur utilisé pour compiler possède une heure correcte. La pile du DS1302 doit ensuite conserver l'horloge lorsque l'ESP32 est hors tension.
 
+## Synchronisation du firmware principal
+
+Le firmware principal ajoute une synchronisation non bloquante distincte de ce
+sketch de test : il privilégie l'heure UTC du NEO-8M, puis demande `AT+CCLK?`
+au modem si le GPS n'a pas d'heure récente et assez de satellites. L'UTC est
+converti en heure locale avec `RTC_GMT_OFFSET_MINUTES` avant l'écriture. En
+profil `SMS_PRODUCTION`, `RTC_AUTO_INITIALIZE_IF_INVALID` reste désactivé :
+l'heure de compilation ne remplace donc jamais une vraie source.
+
+Les seuils et intervalles sont regroupés dans `iot_box/src/config.h` : année
+minimale plausible 2026, correction seulement au-delà de 5 secondes, nouvel
+essai toutes les 60 secondes si la RTC est invalide et resynchronisation toutes
+les 6 heures si elle est valide. Le GSM n'envoie la demande que lorsque le
+moteur est prêt et qu'aucun SMS n'attend dans la file. `AT+CLTS=1` active le
+NITZ du SIM800C sans `AT&W` ni redémarrage ; l'heure réseau dépend toutefois
+de l'opérateur.
+
+Le marqueur optionnel `RTC_REQUIRE_SYNC_MARKER` reste désactivé par défaut. Si
+activé, l'adresse RAM DS1302 1 contient `0xA7` après une synchronisation réussie
+et l'adresse 0, utilisée par ce sketch, n'est pas touchée.
+
+Les conversions, le parseur CCLK et les décisions de dérive/plausibilité sont
+testés sur PC par `python tests/rtc_sync/run_tests.py`. Le test matériel ci-dessus
+reste indépendant et peut toujours initialiser sa propre RTC à la date de
+compilation selon `DS1302_INITIALIZE_IF_INVALID`.
+
 ## Tests exécutés par défaut
 
 Après cette initialisation éventuelle, le sketch vérifie :

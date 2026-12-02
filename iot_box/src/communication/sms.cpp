@@ -92,11 +92,13 @@ private:
 NvsStore store;
 UartIo io;
 djua::D2Journal journal(store, espHmac);
-djua::GsmEngine modem(io, GSM_COMMAND_TIMEOUT_MS, GSM_SUBMIT_TIMEOUT_MS, GSM_RETRY_INTERVAL_MS);
+djua::GsmEngine modem(io, GSM_COMMAND_TIMEOUT_MS, GSM_SUBMIT_TIMEOUT_MS,
+                      GSM_RETRY_INTERVAL_MS, RTC_SYNC_GSM_TIMEOUT_MS);
 djua::SmsScheduler scheduler(journal, modem, GSM_RETRY_INTERVAL_MS, SMS_RETRY_MAX_MS);
 bool healthy = false, queueFault = false;
 djua::GsmStartup startup(GSM_POWER_STABILIZE_MS, GSM_PWRKEY_PULSE_MS, GSM_BOOT_WAIT_MS);
 bool modemStarted = false;
+bool networkClockSetupRequested = false;
 uint32_t lastSubmit = 0;
 djua::D2State lastState = djua::D2State::Unprovisioned;
 djua::GsmFault lastModemFault = djua::GsmFault::None;
@@ -237,6 +239,7 @@ void initSMS() {
 #endif
     modem.begin(false, millis());
     startup.begin(GSM_PWRKEY_PIN >= 0, millis()); modemStarted = false;
+    networkClockSetupRequested = false;
     lastState = journal.state();
 #if D2_PROVISIONING_ENABLED
     Serial.println("[D2] Console USB de provisionnement active ; ne jamais publier les cles");
@@ -277,6 +280,14 @@ void updateSMS() {
     static bool wasReady = false;
     static int lastActive = -1;
     scheduler.update(now);
+    if (modem.ready() && !networkClockSetupRequested) {
+        // CLTS active le NITZ, qui depend de l'operateur et peut etre absent.
+        if (modem.requestNetworkTimeSync(now)) {
+            networkClockSetupRequested = true;
+            Serial.println("[RTC-SYNC] Activation CLTS demandee (NITZ selon operateur, parfois absent).");
+        }
+    }
+    modem.serviceClockRequest(now, journal.count() == 0 && scheduler.activeIndex() < 0);
     if (modem.ready() != wasReady) {
         wasReady = modem.ready();
         if (wasReady) {
@@ -320,6 +331,7 @@ void updateSMS() {
         case djua::GsmState::Ready: return "PRET";
         case djua::GsmState::Prompt: return "ATTENTE_PROMPT";
         case djua::GsmState::Submitting: return "ENVOI_CMGS";
+        case djua::GsmState::ClockQuery: return "LECTURE_HORLOGE";
         }
         return "INCONNU";
     };
@@ -363,6 +375,11 @@ bool isSMSHealthy() { return healthy && millis() - lastSubmit < 3UL * D2_PERIOD_
 bool isSMSFaulted() { return queueFault || (journal.state() != djua::D2State::Ready); }
 bool hasPendingSMS() { return journal.count() > 0; }
 djua::D2State smsProvisioningState() { return journal.state(); }
+bool requestGsmTime(uint32_t now) {
+    return modem.ready() && !modem.busy() && journal.count() == 0 &&
+        scheduler.activeIndex() < 0 && modem.requestClock(now);
+}
+bool getGsmTimeIfAvailable(djua::ModemTime& out) { return modem.takeClock(out); }
 #else
 void initSMS() {}
 void updateSMS() {}
@@ -375,4 +392,6 @@ bool isSMSHealthy() { return false; }
 bool isSMSFaulted() { return false; }
 bool hasPendingSMS() { return false; }
 djua::D2State smsProvisioningState() { return djua::D2State::Unprovisioned; }
+bool requestGsmTime(uint32_t) { return false; }
+bool getGsmTimeIfAvailable(djua::ModemTime&) { return false; }
 #endif

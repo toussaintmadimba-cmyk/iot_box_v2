@@ -234,6 +234,54 @@ static_assert(BATTERY_MAX_CURRENT_A <= 30 && SOLAR_MAX_CURRENT_A <= 30 && TV_MAX
 // Production : ne pas presenter l'heure de compilation comme une heure fiable.
 #define RTC_AUTO_INITIALIZE_IF_INVALID (DJUA_COMM_PROFILE != DJUA_PROFILE_SMS_PRODUCTION)
 #endif
+#ifndef RTC_SYNC_ENABLED
+#define RTC_SYNC_ENABLED 1
+#endif
+#ifndef RTC_SYNC_FROM_GPS
+#define RTC_SYNC_FROM_GPS 1
+#endif
+#ifndef RTC_SYNC_FROM_GSM
+#define RTC_SYNC_FROM_GSM 1
+#endif
+#ifndef RTC_MIN_PLAUSIBLE_YEAR
+#define RTC_MIN_PLAUSIBLE_YEAR 2026
+#endif
+#ifndef RTC_SYNC_MAX_DRIFT_S
+#define RTC_SYNC_MAX_DRIFT_S 5UL
+#endif
+#ifndef RTC_SYNC_RESYNC_INTERVAL_MS
+#define RTC_SYNC_RESYNC_INTERVAL_MS (6UL * 60UL * 60UL * 1000UL)
+#endif
+#ifndef RTC_SYNC_RETRY_INTERVAL_MS
+#define RTC_SYNC_RETRY_INTERVAL_MS 60000UL
+#endif
+#ifndef RTC_SYNC_GSM_TIMEOUT_MS
+#define RTC_SYNC_GSM_TIMEOUT_MS 5000UL
+#endif
+#ifndef RTC_SYNC_GPS_MIN_SATELLITES
+#define RTC_SYNC_GPS_MIN_SATELLITES 4U
+#endif
+#ifndef RTC_SYNC_GPS_MAX_TIME_AGE_MS
+#define RTC_SYNC_GPS_MAX_TIME_AGE_MS 1500UL
+#endif
+#ifndef RTC_SYNC_MAX_GSM_JUMP_S
+#define RTC_SYNC_MAX_GSM_JUMP_S 31536000UL
+#endif
+#ifndef RTC_REQUIRE_SYNC_MARKER
+#define RTC_REQUIRE_SYNC_MARKER 0
+#endif
+static_assert(RTC_MIN_PLAUSIBLE_YEAR >= 2024 && RTC_MIN_PLAUSIBLE_YEAR <= 2099,
+              "L'annee minimale RTC doit etre comprise entre 2024 et 2099");
+static_assert(RTC_SYNC_MAX_DRIFT_S > 0 && RTC_SYNC_RESYNC_INTERVAL_MS > 0 &&
+              RTC_SYNC_RETRY_INTERVAL_MS > 0 && RTC_SYNC_GSM_TIMEOUT_MS > 0 &&
+              RTC_SYNC_GPS_MIN_SATELLITES > 0 && RTC_SYNC_GPS_MAX_TIME_AGE_MS > 0 &&
+              RTC_SYNC_MAX_GSM_JUMP_S > 0,
+              "Les seuils et temporisations de synchronisation RTC doivent etre positifs");
+static_assert((RTC_SYNC_ENABLED == 0 || RTC_SYNC_ENABLED == 1) &&
+              (RTC_SYNC_FROM_GPS == 0 || RTC_SYNC_FROM_GPS == 1) &&
+              (RTC_SYNC_FROM_GSM == 0 || RTC_SYNC_FROM_GSM == 1) &&
+              (RTC_REQUIRE_SYNC_MARKER == 0 || RTC_REQUIRE_SYNC_MARKER == 1),
+              "Les options de synchronisation RTC doivent valoir 0 ou 1");
 
 // Wi-Fi
 #define WIFI_SSID "ODC_LOCAL"

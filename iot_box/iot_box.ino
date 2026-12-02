@@ -27,6 +27,7 @@
 // 3. Capteurs environnementaux et horloge
 #include "src/sensors/gps.h"
 #include "src/sensors/rtc_ds1302.h"
+#include "src/sensors/rtc_sync.h"
 #include "src/geofencing/geofence.h"
 
 // 4. Integration energetique et modeles de telemetrie
@@ -372,7 +373,7 @@ void setup() {
     initRTC();
     initDeviceStatus(true, isRTCAvailable());
 
-    // 5. Transport de communication (SMS A7670 en production, ou Wi-Fi/MQTT en test)
+    // 5. Transport de communication (SMS SIM800 en production, ou Wi-Fi/MQTT en test)
 #if DJUA_COMM_PROFILE == DJUA_PROFILE_SMS_PRODUCTION
     initSMS();
 #else
@@ -401,6 +402,7 @@ void loop() {
     // 1. Signalisation locale, lecture continue du flux GPS et verification Geofence
     updateIndicators();
     location.update();
+    updateRTCSync(now);
     checkGeofence(now);
 
     // 2. Lecture asynchrone du compteur AC PZEM-004T

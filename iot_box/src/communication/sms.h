@@ -1,6 +1,7 @@
 #pragma once
 #include "d2_codec.h"
 #include "d2_store.h"
+#include "gsm.h"
 
 // Facade Arduino : la logique testable reste dans d2_* et sms_scheduler.
 void initSMS();
@@ -14,3 +15,5 @@ bool isSMSHealthy();
 bool isSMSFaulted();
 bool hasPendingSMS();
 djua::D2State smsProvisioningState();
+bool requestGsmTime(uint32_t now);
+bool getGsmTimeIfAvailable(djua::ModemTime& out);

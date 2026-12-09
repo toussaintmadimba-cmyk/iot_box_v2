@@ -143,3 +143,32 @@ changement de branche.
 
 **Exemple du projet :** `iot_box/TEST` a 1 commit d'avance sur `origin/TEST`
 (« modification horodotage », pas encore poussé).
+
+## Anti-rebond (debounce)
+
+**Rencontré dans :** `src/status/component_monitor.cpp` (trame D2C).
+
+**Pourquoi il existe ici :** une seule mesure ratée (bruit I²C, PZEM lent) ne doit pas
+déclencher un SMS « composant perdu ». On exige 3 cycles consécutifs pour déclarer
+une perte et 3 pour un retour, et on espace les annonces d'au moins 300 s.
+
+**À retenir :** sans anti-rebond, un capteur qui oscille enverrait un SMS toutes les
+10 s. Le GPS et le GSM sont temporisés au temps (120 s), car leurs coupures
+normales durent plus longtemps qu'un cycle.
+
+**Exemple du projet :** test « oscillation » de `tests/d2c/d2c_host.cpp` : 30 cycles
+alternés, aucun D2C émis.
+
+## Machine à états pure, testable sur PC
+
+**Rencontré dans :** `ComponentMonitor` (aucun `#include <Arduino.h>`).
+
+**Pourquoi il existe ici :** la logique de décision reçoit les observations et l'heure
+en paramètres, au lieu de lire les capteurs ou `millis()` elle-même. On peut donc la
+compiler sur PC (MSVC) et rejouer des scénarios de plusieurs heures en une seconde.
+
+**À retenir :** séparer « décider » (pur, testé en host) de « lire / envoyer »
+(colle Arduino dans `iot_box.ino`, vérifiée par compilation et sur banc).
+
+**Exemple du projet :** `monitorComponents()` construit un `ComponentSample`, puis
+appelle `update()` ; `acknowledge()` n'est appelé que si la file NVS a accepté le SMS.

@@ -49,3 +49,9 @@ compréhension de l'utilisateur.
 - Git : rôle de `git fetch` et lien entre branche locale et branche GitHub
   (question posée deux fois pendant la session du 2026-12-09).
 - Différence entre `.gitignore` et `git rm --cached`.
+
+## Session du 2026-12-09 — trame D2C
+
+- Nouveaux : anti-rebond, machine à états pure testée en host, vecteur croisé
+  firmware → passerelle, priorité des événements dans l'outbox HTTP.
+- À vérifier par checkpoint : pourquoi le D2C « GSM perdu » arrive après le retour du réseau.

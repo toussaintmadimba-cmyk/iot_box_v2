@@ -93,7 +93,7 @@ NvsStore store;
 UartIo io;
 djua::D2Journal journal(store, espHmac);
 djua::GsmEngine modem(io, GSM_COMMAND_TIMEOUT_MS, GSM_SUBMIT_TIMEOUT_MS,
-                      GSM_RETRY_INTERVAL_MS, RTC_SYNC_GSM_TIMEOUT_MS);
+                      GSM_RETRY_INTERVAL_MS, RTC_SYNC_GSM_TIMEOUT_MS, GSM_SIGNAL_QUERY_INTERVAL_MS);
 djua::SmsScheduler scheduler(journal, modem, GSM_RETRY_INTERVAL_MS, SMS_RETRY_MAX_MS);
 bool healthy = false, queueFault = false;
 djua::GsmStartup startup(GSM_POWER_STABILIZE_MS, GSM_PWRKEY_PULSE_MS, GSM_BOOT_WAIT_MS);
@@ -289,6 +289,7 @@ void updateSMS() {
         }
     }
     modem.serviceClockRequest(now, journal.count() == 0 && scheduler.activeIndex() < 0);
+    modem.serviceSignalQuery(now, journal.count() == 0 && scheduler.activeIndex() < 0);
     if (modem.ready() != wasReady) {
         wasReady = modem.ready();
         if (wasReady) {
@@ -333,6 +334,7 @@ void updateSMS() {
         case djua::GsmState::Prompt: return "ATTENTE_PROMPT";
         case djua::GsmState::Submitting: return "ENVOI_CMGS";
         case djua::GsmState::ClockQuery: return "LECTURE_HORLOGE";
+        case djua::GsmState::SignalQuery: return "LECTURE_SIGNAL";
         }
         return "INCONNU";
     };
@@ -372,6 +374,21 @@ bool enqueueSMSV3(djua::TelemetryV3 frame) {
         djua::d2ErrorName(error), static_cast<unsigned>(journal.count()));
     return !queueFault;
 }
+bool enqueueSMSComponents(djua::D2CFrame frame) {
+    djua::D2Error error;
+    const auto result = journal.enqueueD2C(frame, error);
+    if (result != djua::EnqueueResult::Stored) {
+        // File pleine : refus explicite, aucun SMS existant n'est ecrase.
+        Serial.printf("[D2C] MESSAGE NON CREE | resultat=%u | %s | %s | file=%u\n",
+            static_cast<unsigned>(result), djua::d2StateName(journal.state()), djua::d2ErrorName(error),
+            static_cast<unsigned>(journal.count()));
+        return false;
+    }
+    Serial.printf("[D2C] durablement enregistre | chg=%02X | etat=%02X | file=%u\n",
+        frame.changed, frame.state, static_cast<unsigned>(journal.count()));
+    return true;
+}
+uint8_t smsSignalQuality() { return modem.signalQuality(millis(), GSM_SIGNAL_MAX_AGE_MS); }
 bool isSMSNetworkRegistered() { return modem.registered(); }
 bool isSMSConnecting() { return io.open && (!modemStarted || !modem.ready()); }
 bool isSMSHardwareConfigured() { return io.open; }
@@ -394,6 +411,8 @@ void initSMS() {}
 void updateSMS() {}
 bool enqueueSMS(djua::D2Frame) { return false; }
 bool enqueueSMSV3(djua::TelemetryV3) { return false; }
+bool enqueueSMSComponents(djua::D2CFrame) { return false; }
+uint8_t smsSignalQuality() { return djua::D2C_CSQ_UNKNOWN; }
 bool isSMSNetworkRegistered() { return false; }
 bool isSMSConnecting() { return false; }
 bool isSMSHardwareConfigured() { return false; }

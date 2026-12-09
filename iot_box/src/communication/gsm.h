@@ -19,7 +19,7 @@ public:
     virtual int read() = 0;
     virtual bool write(const char* data, size_t length) = 0;
 };
-enum class GsmState { Disabled, Backoff, Initializing, Ready, Prompt, Submitting, ClockQuery };
+enum class GsmState { Disabled, Backoff, Initializing, Ready, Prompt, Submitting, ClockQuery, SignalQuery };
 enum class GsmResult { None, AcceptedByModem, Failed };
 enum class GsmFault { None, SimNotReady, NotRegistered, CommandError, WriteError,
                       PromptTimeout, SubmitTimeout, LineTooLong, UnexpectedOk,
@@ -28,9 +28,9 @@ class GsmEngine {
 public:
     explicit GsmEngine(GsmIo& io, uint32_t commandTimeout = 10000,
                        uint32_t submitTimeout = 120000, uint32_t retryInterval = 30000,
-                       uint32_t clockTimeout = 5000)
+                       uint32_t clockTimeout = 5000, uint32_t signalInterval = 60000)
         : io_(io), commandTimeout_(commandTimeout), submitTimeout_(submitTimeout),
-          retryInterval_(retryInterval), clockTimeout_(clockTimeout) {}
+          retryInterval_(retryInterval), clockTimeout_(clockTimeout), signalInterval_(signalInterval) {}
     void begin(bool configured, uint32_t now);
     void update(uint32_t now);
     bool submit(const char* receiver, const char* sms, uint32_t now);
@@ -40,6 +40,11 @@ public:
     // tant qu'un SMS est en file ou qu'une transaction GSM est active.
     bool serviceClockRequest(uint32_t now, bool smsQueueEmpty);
     bool takeClock(ModemTime& out);
+    // AT+CSQ periodique, basse priorite (memes conditions que l'horloge).
+    // Un ERROR ou un timeout ne met jamais le moteur en defaut.
+    bool serviceSignalQuery(uint32_t now, bool smsQueueEmpty);
+    // Derniere valeur 0..31 si plus recente que maxAge, sinon 99 (inconnu).
+    uint8_t signalQuality(uint32_t now, uint32_t maxAge) const;
     bool ready() const { return state_ == GsmState::Ready; }
     bool registered() const { return registered_; }
     bool lteRegistered() const { return lteRegistered_; }
@@ -55,11 +60,15 @@ private:
     void line(uint32_t now);
     void fail(uint32_t now, GsmFault fault);
     void finishClockCommand(uint32_t now);
+    void finishSignalQuery();
     GsmIo& io_;
     GsmState state_ = GsmState::Disabled;
     GsmResult result_ = GsmResult::None;
     uint32_t since_ = 0, lastCheck_ = 0;
-    uint32_t commandTimeout_, submitTimeout_, retryInterval_, clockTimeout_;
+    uint32_t commandTimeout_, submitTimeout_, retryInterval_, clockTimeout_, signalInterval_;
+    uint32_t signalQueriedAt_ = 0, signalAt_ = 0;
+    bool signalQueried_ = false, signalKnown_ = false;
+    uint8_t signal_ = 99;
     GsmFault fault_ = GsmFault::None;
     bool lteRegistered_ = false, csRegistered_ = false;
     bool smsSupported_ = false, serviceCentre_ = false;

@@ -99,6 +99,7 @@ void GsmEngine::begin(bool configured, uint32_t now) {
     lteRegistered_ = csRegistered_ = smsSupported_ = serviceCentre_ = false; errorCode_ = -1;
     networkTimeSyncRequested_ = networkTimeSyncAttempted_ = false;
     clockRequested_ = clockQueryForTime_ = clockAvailable_ = false; clockResult_ = {};
+    signalQueried_ = signalKnown_ = false; signal_ = 99;
 }
 void GsmEngine::startCommand(uint32_t now) {
     state_ = GsmState::Initializing; since_ = now; used_ = 0;
@@ -132,6 +133,21 @@ void GsmEngine::line(uint32_t now) {
         if (!strcmp(line_, "OK") || !strcmp(line_, "ERROR") ||
             !strncmp(line_, "+CMS ERROR", 10) || !strncmp(line_, "+CME ERROR", 10)) {
             finishClockCommand(now);
+        }
+        return;
+    }
+    if (state_ == GsmState::SignalQuery) {
+        if (!strncmp(line_, "+CSQ:", 5)) {
+            char* end = nullptr;
+            const long rssi = strtol(line_ + 5, &end, 10);
+            if (end != line_ + 5 && *end == ',' && ((rssi >= 0 && rssi <= 31) || rssi == 99)) {
+                signal_ = static_cast<uint8_t>(rssi); signalKnown_ = rssi != 99; signalAt_ = now;
+            }
+            return;
+        }
+        if (!strcmp(line_, "OK") || !strcmp(line_, "ERROR") ||
+            !strncmp(line_, "+CMS ERROR", 10) || !strncmp(line_, "+CME ERROR", 10)) {
+            finishSignalQuery();
         }
         return;
     }
@@ -224,6 +240,7 @@ void GsmEngine::update(uint32_t now) {
             if (used_ == 0 && c == ' ' && state_ == GsmState::Submitting) continue;
             if (used_ + 1 >= sizeof(line_)) {
                 if (state_ == GsmState::ClockQuery) finishClockCommand(now);
+                else if (state_ == GsmState::SignalQuery) finishSignalQuery();
                 else fail(now, GsmFault::LineTooLong);
                 break;
             }
@@ -234,6 +251,8 @@ void GsmEngine::update(uint32_t now) {
         step_ = 0; startCommand(now);
     } else if (state_ == GsmState::ClockQuery && now - since_ >= clockTimeout_) {
         finishClockCommand(now); // Echec facultatif : aucun fault/backoff SMS.
+    } else if (state_ == GsmState::SignalQuery && now - since_ >= clockTimeout_) {
+        finishSignalQuery(); // Idem : CSQ reste simplement inconnu.
     } else if ((state_ == GsmState::Initializing || state_ == GsmState::Prompt) &&
                now - since_ >= commandTimeout_) fail(now, GsmFault::PromptTimeout);
     else if (state_ == GsmState::Submitting && now - since_ >= submitTimeout_) fail(now, GsmFault::SubmitTimeout);
@@ -283,6 +302,25 @@ void GsmEngine::finishClockCommand(uint32_t now) {
     state_ = GsmState::Ready;
     used_ = 0;
     clockQueryForTime_ = false;
+}
+
+bool GsmEngine::serviceSignalQuery(uint32_t now, bool smsQueueEmpty) {
+    if (!smsQueueEmpty || !ready() || busy() || result_ != GsmResult::None) return false;
+    if (signalQueried_ && now - signalQueriedAt_ < signalInterval_) return false;
+    signalQueried_ = true; signalQueriedAt_ = now;
+    state_ = GsmState::SignalQuery; since_ = now; used_ = 0;
+    static const char command[] = "AT+CSQ\r";
+    if (!io_.write(command, sizeof(command) - 1)) finishSignalQuery();
+    return true;
+}
+
+void GsmEngine::finishSignalQuery() {
+    state_ = GsmState::Ready;
+    used_ = 0;
+}
+
+uint8_t GsmEngine::signalQuality(uint32_t now, uint32_t maxAge) const {
+    return signalKnown_ && now - signalAt_ <= maxAge ? signal_ : 99;
 }
 
 bool GsmEngine::takeClock(ModemTime& out) {

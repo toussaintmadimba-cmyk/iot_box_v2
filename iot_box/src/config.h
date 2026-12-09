@@ -60,10 +60,12 @@ static_assert(GSM_COMMAND_TIMEOUT_MS > 0 && GSM_SUBMIT_TIMEOUT_MS > 0 &&
               GSM_RETRY_INTERVAL_MS > 0 && SMS_RETRY_MAX_MS >= GSM_RETRY_INTERVAL_MS,
               "Les temporisations GSM/SMS doivent etre positives et coherentes");
 // Active seulement pendant un provisionnement local supervise par USB.
+// Sans effet durable si secrets.h fournit une cle : le demarrage suivant resynchronise.
 #ifndef D2_PROVISIONING_ENABLED
 #define D2_PROVISIONING_ENABLED 0
 #endif
-// Valeurs par defaut injectees une seule fois en NVS si le boitier est vierge (D2_UNPROVISIONED).
+// Identite de reference : a chaque demarrage, si la NVS differe (id, cle ou destinataire),
+// elle est effacee puis reecrite avec ces valeurs ; la sequence est conservee, la file perdue.
 // La cle HMAC vit dans secrets.h (non versionne) : copier secrets.example.h en secrets.h.
 #if __has_include("secrets.h")
 #include "secrets.h"
@@ -351,6 +353,53 @@ static_assert((RTC_SYNC_ENABLED == 0 || RTC_SYNC_ENABLED == 1) &&
 #define MQTT_WARNING_GRACE_MS 30000UL
 #define HTTP_SUCCESS_VALID_MS (3UL * TELEMETRY_INTERVAL_MS)
 #define WIFI_CONNECT_TIMEOUT_MS 15000UL
+
+// Surveillance des composants : trame SMS D2C (docs/SMS_D2C.md).
+#ifndef COMPONENT_MONITOR_ENABLED
+#define COMPONENT_MONITOR_ENABLED 1
+#endif
+#ifndef COMPONENT_LOST_CYCLES
+#define COMPONENT_LOST_CYCLES SENSOR_WARNING_FAILURE_COUNT
+#endif
+#ifndef COMPONENT_FOUND_CYCLES
+#define COMPONENT_FOUND_CYCLES 3U
+#endif
+// Delai minimal entre deux D2C annoncant un meme composant.
+#ifndef COMPONENT_MIN_INTERVAL_MS
+#define COMPONENT_MIN_INTERVAL_MS 300000UL
+#endif
+// Sortie onduleur consideree coupee sous cette tension AC valide.
+#ifndef AC_LOST_VOLTAGE_V
+#define AC_LOST_VOLTAGE_V 50.0
+#endif
+// GPS et GSM : perte declaree au temps, pas aux cycles (demarrage a froid,
+// backoff modem de 15 s apres une erreur AT).
+#ifndef GPS_LOST_AFTER_MS
+#define GPS_LOST_AFTER_MS 120000UL
+#endif
+#ifndef GSM_LOST_AFTER_MS
+#define GSM_LOST_AFTER_MS 120000UL
+#endif
+#ifndef GSM_SIGNAL_QUERY_INTERVAL_MS
+#define GSM_SIGNAL_QUERY_INTERVAL_MS 60000UL
+#endif
+#ifndef GSM_SIGNAL_MAX_AGE_MS
+#define GSM_SIGNAL_MAX_AGE_MS 300000UL
+#endif
+static_assert(COMPONENT_MONITOR_ENABLED == 0 || COMPONENT_MONITOR_ENABLED == 1,
+              "COMPONENT_MONITOR_ENABLED doit valoir 0 ou 1");
+static_assert(COMPONENT_LOST_CYCLES >= 1 && COMPONENT_LOST_CYCLES <= 100 &&
+              COMPONENT_FOUND_CYCLES >= 1 && COMPONENT_FOUND_CYCLES <= 100,
+              "Anti-rebond composants : 1 a 100 cycles");
+static_assert(COMPONENT_MIN_INTERVAL_MS >= 10000UL && COMPONENT_MIN_INTERVAL_MS <= 86400000UL,
+              "COMPONENT_MIN_INTERVAL_MS : 10 s a 24 h");
+static_assert(AC_LOST_VOLTAGE_V > 0 && AC_LOST_VOLTAGE_V < 260, "AC_LOST_VOLTAGE_V hors plage PZEM");
+static_assert(GPS_LOST_AFTER_MS >= ELECTRICAL_SAMPLE_INTERVAL_MS &&
+              GSM_LOST_AFTER_MS >= ELECTRICAL_SAMPLE_INTERVAL_MS,
+              "Delais de perte GPS/GSM inferieurs a un cycle de mesure");
+static_assert(GSM_SIGNAL_QUERY_INTERVAL_MS >= 10000UL &&
+              GSM_SIGNAL_MAX_AGE_MS >= GSM_SIGNAL_QUERY_INTERVAL_MS,
+              "Cadence AT+CSQ incoherente");
 
 // Aucun seuil metier batterie n'est suppose. Pour activer, definir les deux
 // tensions selon la technologie et les exigences de la batterie installee.

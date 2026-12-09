@@ -43,6 +43,7 @@
 // 6. Supervision locale et signalisation (LEDs + Buzzer)
 #include "src/indicators/indicators.h"
 #include "src/status/device_status.h"
+#include "src/status/component_monitor.h"
 
 // =====================================================================
 // ADAPTATEURS MATERIELS & INSTANCES GLOBALES
@@ -117,6 +118,20 @@ PzemSerial pzemIo;
 Pzem004t pzem(pzemIo, PZEM_MODBUS_ADDRESS, PZEM_REPLY_TIMEOUT_MS);
 GnssProvider gnss;
 LocationService location(gnss);
+
+#if DJUA_COMM_PROFILE == DJUA_PROFILE_SMS_PRODUCTION && COMPONENT_MONITOR_ENABLED
+// Detection des pertes/retours de composants (trame D2C)
+ComponentMonitorConfig componentMonitorConfig() {
+    ComponentMonitorConfig config;
+    config.lostCycles = COMPONENT_LOST_CYCLES;
+    config.foundCycles = COMPONENT_FOUND_CYCLES;
+    config.minIntervalMs = COMPONENT_MIN_INTERVAL_MS;
+    config.lostAfterMs[static_cast<unsigned>(D2CComponent::Gps)] = GPS_LOST_AFTER_MS;
+    config.lostAfterMs[static_cast<unsigned>(D2CComponent::Gsm)] = GSM_LOST_AFTER_MS;
+    return config;
+}
+ComponentMonitor componentMonitor(componentMonitorConfig());
+#endif
 
 // Etats d'acquisition et fenetres d'integration energetique (0:BAT, 1:SOL, 2:DC1, 3:DC2, 4:DC3, 5:TV)
 ElectricalReading readings[6];
@@ -290,6 +305,73 @@ static void logTechnicalSummary(const djua::ElectricalReading* r,
 #endif
 }
 
+#if DJUA_COMM_PROFILE == DJUA_PROFILE_SMS_PRODUCTION && COMPONENT_MONITOR_ENABLED
+/** Construit l'observation du cycle (sans nouvelle lecture capteur) et met en file un D2C si un composant change. */
+static void monitorComponents(const djua::ElectricalReading* r, const djua::AcReading& ac,
+                              const RTCData& clock, uint32_t now) {
+    using djua::D2CComponent;
+    const auto index = [](D2CComponent component) { return static_cast<unsigned>(component); };
+    djua::ComponentSample sample;
+
+    const unsigned bat = index(D2CComponent::Battery);
+    sample.configured[bat] = V2_BATTERY_CONFIGURED;
+    sample.present[bat] = r[0].valid; // capteur muet ou tension < BATTERY_MIN_VALID_V
+    sample.fault[bat] = static_cast<uint8_t>(r[0].fault);
+
+    const unsigned sol = index(D2CComponent::Solar);
+    sample.configured[sol] = V2_SOLAR_CONFIGURED;
+    // Solaire perdu seulement si le capteur est muet : 0 V la nuit est normal.
+    sample.present[sol] = !djua::componentSensorMissing(static_cast<uint8_t>(r[1].fault));
+    sample.fault[sol] = static_cast<uint8_t>(r[1].fault);
+
+    const unsigned acSlot = index(D2CComponent::Ac);
+    sample.configured[acSlot] = PZEM_HARDWARE_CONFIGURED;
+    sample.present[acSlot] = ac.electric.valid && ac.electric.voltage >= AC_LOST_VOLTAGE_V;
+    sample.fault[acSlot] = static_cast<uint8_t>(ac.electric.fault);
+
+    const unsigned dcSlot = index(D2CComponent::DcLoads);
+    sample.configured[dcSlot] = V2_DC_CONFIGURED || V2_TV_CONFIGURED;
+    for (unsigned i = 2; i < 6; ++i) {
+        const bool channelConfigured = i == 5 ? V2_TV_CONFIGURED : V2_DC_CONFIGURED;
+        if (!channelConfigured) continue;
+        if (r[i].valid) sample.present[dcSlot] = true;
+        else if (!sample.fault[dcSlot]) sample.fault[dcSlot] = static_cast<uint8_t>(r[i].fault);
+    }
+
+    const unsigned gps = index(D2CComponent::Gps);
+    sample.configured[gps] = true;
+    sample.present[gps] = location.read(GPS_MAX_AGE_MS).valid;
+    sample.fault[gps] = sample.present[gps] ? 0 : djua::D2C_GPS_NO_FIX;
+
+    const unsigned rtc = index(D2CComponent::Rtc);
+    sample.configured[rtc] = true;
+    sample.present[rtc] = clock.valid && clock.running;
+
+    const unsigned gsm = index(D2CComponent::Gsm);
+    sample.configured[gsm] = GSM_HARDWARE_CONFIGURED;
+    sample.present[gsm] = isSMSNetworkRegistered();
+
+    const djua::ComponentReport report = componentMonitor.update(sample, now);
+    if (!report.emit) return;
+    djua::D2CFrame frame;
+    frame.uptime = now;
+    frame.changed = report.changed;
+    frame.state = report.state;
+    frame.faults = report.faults;
+    frame.csq = smsSignalQuality();
+    if (clock.valid && clock.running && djua::d2UtcEpoch(
+            clock.year, clock.month, clock.day, clock.hour, clock.minute, clock.second,
+            RTC_GMT_OFFSET_MINUTES, frame.rtc)) {
+        frame.flags |= djua::D2C_FLAG_RTC;
+    } else {
+        frame.rtc = 0;
+    }
+    if (report.boot) frame.flags |= djua::D2C_FLAG_BOOT;
+    // Non acquitte si la file refuse : le changement est repropose au cycle suivant.
+    if (enqueueSMSComponents(frame)) componentMonitor.acknowledge(report, now);
+}
+#endif
+
 /** Integre les energies de la fenetre et met en file le SMS D2T2 lorsque la periode est ecoulee. */
 static void sampleWindow(uint32_t now) {
     const djua::AcReading ac = pzem.reading(now, PZEM_MAX_AGE_MS);
@@ -319,6 +401,9 @@ static void sampleWindow(uint32_t now) {
     const RTCData clock = readRTC();
     logTechnicalSummary(readings, ac, now);
     recordV2SensorStatus(available, valid, ac.electric.valid, clock.valid, static_cast<float>(readings[0].voltage));
+#if DJUA_COMM_PROFILE == DJUA_PROFILE_SMS_PRODUCTION && COMPONENT_MONITOR_ENABLED
+    monitorComponents(readings, ac, clock, now);
+#endif
 
 #if DJUA_COMM_PROFILE == DJUA_PROFILE_SMS_PRODUCTION
     if (now - windowStart < D2_PERIOD_SECONDS * 1000UL) return;

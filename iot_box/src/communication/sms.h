@@ -8,6 +8,8 @@ void initSMS();
 void updateSMS();
 bool enqueueSMS(djua::D2Frame frame);
 bool enqueueSMSV3(djua::TelemetryV3 frame);
+bool enqueueSMSComponents(djua::D2CFrame frame);
+uint8_t smsSignalQuality(); // AT+CSQ du boitier : 0..31, 99 = inconnu
 bool isSMSNetworkRegistered();
 bool isSMSConnecting();
 bool isSMSHardwareConfigured();

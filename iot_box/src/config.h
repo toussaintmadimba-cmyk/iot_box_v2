@@ -64,8 +64,14 @@ static_assert(GSM_COMMAND_TIMEOUT_MS > 0 && GSM_SUBMIT_TIMEOUT_MS > 0 &&
 #define D2_PROVISIONING_ENABLED 0
 #endif
 // Valeurs par defaut injectees une seule fois en NVS si le boitier est vierge (D2_UNPROVISIONED).
+// La cle HMAC vit dans secrets.h (non versionne) : copier secrets.example.h en secrets.h.
+#if __has_include("secrets.h")
+#include "secrets.h"
+#endif
 #ifndef D2_DEFAULT_HMAC_KEY_HEX
-#define D2_DEFAULT_HMAC_KEY_HEX "ebe401b50ae09171a9fbc37231f79224efa195926ab90dc6dcc5e93a44f21f27"
+// Sans cle compilee, le boitier garde la cle deja en NVS (ou reste non provisionne).
+#warning "secrets.h absent : aucune cle HMAC compilee"
+#define D2_DEFAULT_HMAC_KEY_HEX ""
 #endif
 #ifndef D2_DEFAULT_RECEIVER
 #define D2_DEFAULT_RECEIVER "+243852869410"

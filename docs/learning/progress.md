@@ -32,6 +32,11 @@ compréhension de l'utilisateur.
 - Maillage STL fermé : les triangles doivent former un volume fermé pour que
   le trancheur reconnaisse correctement les boîtiers XT90i ; l'ajustement reste
   à vérifier avec les coupons imprimés.
+- Contrat de protocole firmware ↔ passerelle (2026-12-09) : D2T2 vérifié
+  compatible champ par champ avec DJUA_SMS.
+- Secret hors du code (2026-12-09) : clé HMAC déplacée dans `secrets.h`
+  ignoré par Git, puis rotation de la clé des deux côtés.
+- Branche locale / distante et `git fetch` (2026-12-09).
 
 ## À revoir
 
@@ -41,3 +46,6 @@ compréhension de l'utilisateur.
 - Différence entre tests de bus simulé, compilation ESP32 et essai matériel.
 - Pourquoi les messages stockés se lisent selon leur version, indépendamment
   du choix des capteurs du firmware.
+- Git : rôle de `git fetch` et lien entre branche locale et branche GitHub
+  (question posée deux fois pendant la session du 2026-12-09).
+- Différence entre `.gitignore` et `git rm --cached`.

@@ -98,3 +98,48 @@ pour une impression fiable, mais ne prouve pas que le jeu mécanique conviendra
 
 **Exemple du projet :** les boîtiers XT90i sont contrôlés avant export ; les
 coupons servent ensuite à vérifier le jeu réel après impression.
+
+## Contrat de protocole avec la passerelle
+
+**Rencontré dans :** `src/communication/d2t2_codec.cpp` et `DJUA_SMS/protocol/d2t2.py`.
+
+**Pourquoi il existe ici :** la box encode le SMS en C++, la passerelle le décode
+en Python. Les deux dépôts évoluent séparément mais doivent rester d'accord.
+
+**À retenir :** vérifier ordre et largeur des bits, échelles, plages, flags et
+clé HMAC. Une limite firmware plus large que le protocole fait échouer l'encodage
+(ex. batterie validée jusqu'à 32,5 V, mais D2T2 plafonne à 32,000 V).
+
+**Exemple du projet :** `specs[]` du firmware et `D2T2_LAYOUT` de la passerelle
+décrivent les mêmes 25 champs.
+
+## Secret hors du code source
+
+**Rencontré dans :** `src/config.h`, `src/secrets.h`, `src/secrets.example.h`, `.gitignore`.
+
+**Pourquoi il existe ici :** la clé HMAC était écrite dans `config.h`, versionné
+et poussé. Elle vit maintenant dans `secrets.h`, ignoré par Git.
+
+**À retenir :** `#if __has_include("secrets.h")` inclut le fichier seulement s'il
+existe. Au démarrage, `autoProvisionIfAbsent()` réécrit la NVS avec la clé
+compilée si elle diffère : la clé de `secrets.h` gagne toujours sur un
+provisionnement série. Changer la clé impose de reflasher la box et de mettre la
+même valeur dans `gateway.env`.
+
+**Exemple du projet :** `secrets.example.h` contient une valeur non hexadécimale,
+ignorée par le firmware tant qu'elle n'est pas remplacée.
+
+## Branche locale et branche distante
+
+**Rencontré dans :** les branches `TEST` des deux dépôts.
+
+**Pourquoi il existe ici :** les branches `TEST` créées sur GitHub n'étaient pas
+visibles sur le PC.
+
+**À retenir :** `git fetch` télécharge les nouveautés de GitHub sans toucher au
+code ; `origin/TEST` est la copie distante, `TEST` la branche locale de travail.
+`git pull` = `fetch` + fusion. Les modifications non commitées suivent un
+changement de branche.
+
+**Exemple du projet :** `iot_box/TEST` a 1 commit d'avance sur `origin/TEST`
+(« modification horodotage », pas encore poussé).

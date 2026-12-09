@@ -100,6 +100,7 @@ djua::GsmStartup startup(GSM_POWER_STABILIZE_MS, GSM_PWRKEY_PULSE_MS, GSM_BOOT_W
 bool modemStarted = false;
 bool networkClockSetupRequested = false;
 uint32_t lastSubmit = 0;
+bool hasLastSubmit = false;
 djua::D2State lastState = djua::D2State::Unprovisioned;
 djua::GsmFault lastModemFault = djua::GsmFault::None;
 
@@ -350,7 +351,10 @@ void updateSMS() {
     const auto result = scheduler.takeResult();
     if (result != djua::GsmResult::None) {
         healthy = result == djua::GsmResult::AcceptedByModem;
-        if (healthy) lastSubmit = millis();
+        if (healthy) {
+            lastSubmit = millis();
+            hasLastSubmit = true;
+        }
         recordSMSTelemetryStatus(healthy);
         Serial.println(healthy ? "[SMS] Accepte par modem/operateur ; reception gateway/backend NON CONFIRMEE"
                                : "[SMS] Echec ou resultat incertain ; meme SMS conserve pour retry");
@@ -380,6 +384,11 @@ bool requestGsmTime(uint32_t now) {
         scheduler.activeIndex() < 0 && modem.requestClock(now);
 }
 bool getGsmTimeIfAvailable(djua::ModemTime& out) { return modem.takeClock(out); }
+bool getLastTransmissionAgeMs(uint32_t& ageMs) {
+    if (!hasLastSubmit) return false;
+    ageMs = millis() - lastSubmit;
+    return true;
+}
 #else
 void initSMS() {}
 void updateSMS() {}
@@ -394,4 +403,5 @@ bool hasPendingSMS() { return false; }
 djua::D2State smsProvisioningState() { return djua::D2State::Unprovisioned; }
 bool requestGsmTime(uint32_t) { return false; }
 bool getGsmTimeIfAvailable(djua::ModemTime&) { return false; }
+bool getLastTransmissionAgeMs(uint32_t& ageMs) { ageMs = 0; return false; }
 #endif

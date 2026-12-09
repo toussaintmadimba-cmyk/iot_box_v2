@@ -7,6 +7,9 @@
 
 //  MONITEUR SERIE 
 #define SERIAL_BAUD_RATE 115200
+#ifndef LOG_TECHNICAL_SUMMARY
+#define LOG_TECHNICAL_SUMMARY 1
+#endif
 
 // Un seul transport actif. Surcharge possible a la compilation avec -D.
 #define DJUA_PROFILE_SMS_PRODUCTION 1
@@ -70,14 +73,17 @@ static_assert(GSM_COMMAND_TIMEOUT_MS > 0 && GSM_SUBMIT_TIMEOUT_MS > 0 &&
 
 // Convention D2 : positif = charge, negatif = decharge. A verifier au banc.
 #ifndef BATTERY_CURRENT_POLARITY
-#define BATTERY_CURRENT_POLARITY 1
+#define BATTERY_CURRENT_POLARITY -1
 #endif
 static_assert(BATTERY_CURRENT_POLARITY == 1 || BATTERY_CURRENT_POLARITY == -1,
               "La polarite batterie doit etre 1 ou -1");
+#ifndef BATTERY_IDLE_CURRENT_A
+#define BATTERY_IDLE_CURRENT_A 0.1
+#endif
 
 // Batterie nominale 12 V : limites de validite, independantes du pilote INA228.
-#define BATTERY_MIN_VALID_V 9.0F
-#define BATTERY_MAX_VALID_V 16.5F
+#define BATTERY_MIN_VALID_V 18.0F
+#define BATTERY_MAX_VALID_V 32.5F
 #ifndef SOLAR_CURRENT_POLARITY
 #define SOLAR_CURRENT_POLARITY 1
 #endif

@@ -17,3 +17,4 @@ bool hasPendingSMS();
 djua::D2State smsProvisioningState();
 bool requestGsmTime(uint32_t now);
 bool getGsmTimeIfAvailable(djua::ModemTime& out);
+bool getLastTransmissionAgeMs(uint32_t& ageMs);

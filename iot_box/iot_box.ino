@@ -14,6 +14,7 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <SoftwareSerial.h>
+#include <math.h>
 
 // 1. Configuration et brochage
 #include "src/config.h"
@@ -128,6 +129,10 @@ uint32_t lastAcquisition = 0;
 uint32_t lastPoll = 0;
 uint32_t lastGeofence = 0;
 uint32_t windowStart = 0;
+#if DJUA_COMM_PROFILE != DJUA_PROFILE_SMS_PRODUCTION
+uint32_t lastTelemetryAcceptedAt = 0;
+bool hasAcceptedTelemetry = false;
+#endif
 
 // Verification a la compilation de l'absence de conflit de broches avec le PZEM
 constexpr bool reservedPin(int pin) {
@@ -206,6 +211,85 @@ static bool collectAcquisition(uint32_t now) {
     return true;
 }
 
+/** Affiche les mesures techniques du cycle sans relancer de lecture capteur. */
+static void logTechnicalSummary(const djua::ElectricalReading* r,
+                                const djua::AcReading& ac,
+                                uint32_t now) {
+#if LOG_TECHNICAL_SUMMARY
+    Serial.println("[MESURES TECHNIQUES]");
+
+    if (V2_SOLAR_CONFIGURED && r[1].valid && isfinite(r[1].voltage) &&
+        isfinite(r[1].current) && isfinite(r[1].power)) {
+        Serial.printf("  Solaire    : %.1f V | %.1f A | %.0f W\n",
+            r[1].voltage, r[1].current, r[1].power);
+    } else {
+        Serial.println("  Solaire    : -- V | -- A | -- W");
+    }
+
+    if (V2_BATTERY_CONFIGURED && r[0].valid && isfinite(r[0].voltage) &&
+        isfinite(r[0].current)) {
+        const double current = r[0].current; // INA228 applique deja BATTERY_CURRENT_POLARITY.
+        const bool powerFinite = isfinite(r[0].power);
+        const long powerW = powerFinite ? lround(fabs(r[0].power)) : 0;
+        const char* state = "Repos";
+        if (fabs(current) >= BATTERY_IDLE_CURRENT_A) {
+            if (current > 0) state = "En charge";
+            else if (current < 0) state = "En décharge";
+        }
+        if (powerFinite) {
+            Serial.printf("  Batterie   : %.1f V | %.1f A | %ld W | %s\n",
+                r[0].voltage, fabs(current), powerW, state);
+        } else {
+            Serial.printf("  Batterie   : %.1f V | %.1f A | -- W | %s\n",
+                r[0].voltage, fabs(current), state);
+        }
+    } else if (V2_BATTERY_CONFIGURED &&
+               r[0].fault == djua::MeasureFault::Range &&
+               isfinite(r[0].voltage) && r[0].voltage > 0.0) {
+        Serial.printf("  Batterie   : %.1f V | -- A | -- W | État inconnu\n",
+            r[0].voltage);
+    } else {
+        Serial.println("  Batterie   : -- V | -- A | -- W | État inconnu");
+    }
+
+    if (PZEM_HARDWARE_CONFIGURED && ac.electric.valid &&
+        isfinite(ac.electric.voltage) && isfinite(ac.electric.current) &&
+        isfinite(ac.electric.power)) {
+        Serial.printf("  Sortie AC  : %.0f V | %.1f A | %.0f W\n",
+            ac.electric.voltage, ac.electric.current, ac.electric.power);
+    } else {
+        Serial.println("  Sortie AC  : -- V | -- A | -- W");
+    }
+
+    const djua::LocationFix fix = location.read(GPS_MAX_AGE_MS);
+    const char* position = fix.valid ? "Confirmée" : "Non confirmée";
+    uint32_t ageMs = 0;
+#if DJUA_COMM_PROFILE == DJUA_PROFILE_SMS_PRODUCTION
+    const bool hasTransmission = getLastTransmissionAgeMs(ageMs);
+#else
+    const bool hasTransmission = hasAcceptedTelemetry;
+    if (hasTransmission) ageMs = now - lastTelemetryAcceptedAt;
+#endif
+    if (!hasTransmission) {
+        Serial.printf("  GPS / GSM  : Position %s | Dernière transmission Aucune transmission\n",
+            position);
+    } else if (ageMs / 1000UL < 60UL) {
+        Serial.printf("  GPS / GSM  : Position %s | Dernière transmission il y a %lu s\n",
+            position, static_cast<unsigned long>(ageMs / 1000UL));
+    } else if (ageMs / 60000UL < 60UL) {
+        Serial.printf("  GPS / GSM  : Position %s | Dernière transmission il y a %lu min\n",
+            position, static_cast<unsigned long>(ageMs / 60000UL));
+    } else {
+        Serial.printf("  GPS / GSM  : Position %s | Dernière transmission il y a %lu h\n",
+            position, static_cast<unsigned long>(ageMs / 3600000UL));
+    }
+#else
+    (void)r;
+    (void)ac;
+    (void)now;
+#endif
+}
+
 /** Integre les energies de la fenetre et met en file le SMS D2T2 lorsque la periode est ecoulee. */
 static void sampleWindow(uint32_t now) {
     const djua::AcReading ac = pzem.reading(now, PZEM_MAX_AGE_MS);
@@ -233,6 +317,7 @@ static void sampleWindow(uint32_t now) {
         static_cast<unsigned long>(ac.counterWh), acWindow.complete(now));
 
     const RTCData clock = readRTC();
+    logTechnicalSummary(readings, ac, now);
     recordV2SensorStatus(available, valid, ac.electric.valid, clock.valid, static_cast<float>(readings[0].voltage));
 
 #if DJUA_COMM_PROFILE == DJUA_PROFILE_SMS_PRODUCTION
@@ -272,13 +357,15 @@ static void sampleWindow(uint32_t now) {
     enqueueSMS(buildD2TelemetryFrame(frame));
 #else
     const TelemetryData data = buildV3Telemetry(frame, clock);
+    bool accepted = false;
 #if DJUA_COMM_PROFILE == DJUA_PROFILE_MQTT_TEST
-    const bool accepted = sendTelemetryToMQTT(data);
+    accepted = sendTelemetryToMQTT(data);
     recordTelemetryStatus(accepted, false);
 #else
-    const bool accepted = sendTelemetryToBackend(data);
+    accepted = sendTelemetryToBackend(data);
     recordTelemetryStatus(false, accepted);
 #endif
+    if (accepted) { lastTelemetryAcceptedAt = millis(); hasAcceptedTelemetry = true; }
 #endif
 
     for (unsigned i = 0; i < 6; ++i) {

@@ -27,7 +27,7 @@
 #define D2_ELECTRICAL_MAX_AGE_MS 20000UL
 #define D2_ENERGY_MAX_GAP_MS 20000UL
 #ifndef D2_PERIOD_SECONDS
-#define D2_PERIOD_SECONDS 30UL
+#define D2_PERIOD_SECONDS 600UL
 #endif
 static_assert(D2_PERIOD_SECONDS >= 10UL && D2_PERIOD_SECONDS <= 86400UL,
               "La periode D2 doit rester entre 10 et 86400 secondes");
@@ -93,7 +93,7 @@ static_assert(BATTERY_CURRENT_POLARITY == 1 || BATTERY_CURRENT_POLARITY == -1,
 #define BATTERY_MIN_VALID_V 18.0F
 #define BATTERY_MAX_VALID_V 32.5F
 #ifndef SOLAR_CURRENT_POLARITY
-#define SOLAR_CURRENT_POLARITY 1
+#define SOLAR_CURRENT_POLARITY -1
 #endif
 
 // GPS NEO-8M sur UART2, independant du modem.

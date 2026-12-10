@@ -321,6 +321,26 @@ static void logTechnicalSummary(const djua::ElectricalReading* r,
 #endif
 }
 
+/** Energie de la periode telle qu'envoyee (energy_interval_wh) ; "--" = periode incomplete, non transmise. */
+static void logPeriodEnergy(const djua::TelemetryV3& frame) {
+    char text[6][24];
+    const djua::ElectricalSlot* slots[6] = {&frame.solar, &frame.ac.electric,
+                                            &frame.dc[0], &frame.dc[1], &frame.dc[2], &frame.dc[3]};
+    for (unsigned i = 0; i < 6; ++i) {
+        if (slots[i]->energyComplete) snprintf(text[i], sizeof(text[i]), "%.2f Wh", slots[i]->energyWh);
+        else snprintf(text[i], sizeof(text[i]), "-- (incomplet)");
+    }
+    const auto dc = djua::aggregateDcLoad(frame.dc);
+    char dcTotal[24] = "-- (incomplet)";
+    if (dc.electric.energyComplete) snprintf(dcTotal, sizeof(dcTotal), "%.2f Wh", dc.electric.energyWh);
+    char battery[24] = "--";
+    if (frame.battery.energyComplete) snprintf(battery, sizeof(battery), "%+.2f Wh", frame.battery.energyWh);
+    Serial.printf("[D2T2 Wh] periode=%lu s | SOL %s | AC %s | DC total %s (%u voies) | DC1 %s | DC2 %s | DC3 %s | TV %s\n",
+        static_cast<unsigned long>(frame.interval), text[0], text[1], dcTotal,
+        static_cast<unsigned>(dc.measuredCount), text[2], text[3], text[4], text[5]);
+    Serial.printf("[D2T2 Wh] BAT %s (local : + = charge, non transmis dans D2T2)\n", battery);
+}
+
 /** Panneau solaire branche ? Capteur muet : non. Sinon la tension PV distingue panneau debranche et nuit. */
 static bool solarPanelConnected(const djua::ElectricalReading& r, const RTCData& clock, uint32_t now) {
     if (djua::componentSensorMissing(static_cast<uint8_t>(r.fault))) return false;
@@ -469,6 +489,7 @@ static void sampleWindow(uint32_t now) {
         if (ac.counterValid) frame.ac.counterWh = ac.counterWh;
     }
 
+    logPeriodEnergy(frame);
 #if DJUA_COMM_PROFILE == DJUA_PROFILE_SMS_PRODUCTION
     enqueueSMS(buildD2TelemetryFrame(frame));
 #else

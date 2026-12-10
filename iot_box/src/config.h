@@ -328,6 +328,10 @@ static_assert((RTC_SYNC_ENABLED == 0 || RTC_SYNC_ENABLED == 1) &&
 #define COMM_FAST_BLINK_MS 150UL
 #define ALERT_WARNING_BLINK_MS 500UL
 #define ALERT_CRITICAL_BLINK_MS 150UL
+// LED d'alerte par rafales : clignote ALERT_BURST_ON_MS des le changement d'etat,
+// puis reste eteinte et reprend toutes les ALERT_BURST_PERIOD_MS tant que l'alerte dure.
+#define ALERT_BURST_ON_MS 10000UL
+#define ALERT_BURST_PERIOD_MS 300000UL
 
 // Surcharges possibles pour le sketch materiel et les compilations de test.
 #ifndef BUZZER_ENABLED

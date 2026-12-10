@@ -71,5 +71,7 @@ compréhension de l'utilisateur.
   mesures mais n'ont ni le même destinataire ni le même anti-rebond.
 - Décision utilisateur : l'alerte locale solaire suit la règle D2C ; le buzzer ne bipe qu'au
   changement d'état (pas en continu). LED bleue : fixe = réseau, 1 s = recherche, rapide = envoi.
+- Décision utilisateur : LED d'alerte par rafales (10 s toutes les 5 min) au lieu d'un
+  clignotement continu ; `tele` reste une alerte locale (non transmise).
 - Nouveau : source unique de vérité — `solarPanelConnected()` décide une fois, l'alerte et le
   D2C consomment la même valeur.

@@ -84,6 +84,8 @@ Le D2C solaire « absent » porte alors le défaut `NONE` (capteur sain, pas de 
 | clignotement rapide, 150 ms (`COMM_FAST_BLINK_MS`) | SMS en cours d'envoi (`AT+CMGS` jusqu'à `OK` ou échec) |
 | éteinte | modem non configuré (`GSM_HARDWARE_CONFIGURED 0`) |
 
+**LED d'alerte** : elle ne clignote plus en continu. Rafale de `ALERT_BURST_ON_MS` (10 s) dès que le niveau change (aucun / avertissement / critique / géorepérage), puis éteinte, et nouvelle rafale de 10 s toutes les `ALERT_BURST_PERIOD_MS` (5 min) tant que l'alerte dure. Le rythme du clignotement indique toujours le niveau : 500 ms avertissement, 150 ms critique. Le buzzer reste à une seule séquence par changement de niveau.
+
 Une file NVS non vide en attente de retry ne fait plus clignoter la LED : seul l'envoi réel le fait. Les défauts (file, provisionnement) restent signalés par la LED d'alerte (`[ALERT] sms=1`).
 
 ## 3. GSM et coupures réseau

@@ -45,6 +45,8 @@ public:
     const D2Identity& identity() const { return identity_; }
     EnqueueResult enqueue(D2Frame frame, D2Error& codecError);
     EnqueueResult enqueueV3(TelemetryV3 frame, D2Error& codecError);
+    // D2C urgent : jamais d'eviction, refus explicite si la file est pleine.
+    EnqueueResult enqueueD2C(D2CFrame frame, D2Error& codecError);
     size_t count() const { return queue_.count; }
     const D2QueuedSms* at(size_t index) const;
     bool recordAttempt(size_t index);

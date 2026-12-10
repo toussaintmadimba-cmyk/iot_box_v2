@@ -98,3 +98,137 @@ pour une impression fiable, mais ne prouve pas que le jeu mécanique conviendra
 
 **Exemple du projet :** les boîtiers XT90i sont contrôlés avant export ; les
 coupons servent ensuite à vérifier le jeu réel après impression.
+
+## Contrat de protocole avec la passerelle
+
+**Rencontré dans :** `src/communication/d2t2_codec.cpp` et `DJUA_SMS/protocol/d2t2.py`.
+
+**Pourquoi il existe ici :** la box encode le SMS en C++, la passerelle le décode
+en Python. Les deux dépôts évoluent séparément mais doivent rester d'accord.
+
+**À retenir :** vérifier ordre et largeur des bits, échelles, plages, flags et
+clé HMAC. Une limite firmware plus large que le protocole fait échouer l'encodage
+(ex. batterie validée jusqu'à 32,5 V, mais D2T2 plafonne à 32,000 V).
+
+**Exemple du projet :** `specs[]` du firmware et `D2T2_LAYOUT` de la passerelle
+décrivent les mêmes 25 champs.
+
+## Secret hors du code source
+
+**Rencontré dans :** `src/config.h`, `src/secrets.h`, `src/secrets.example.h`, `.gitignore`.
+
+**Pourquoi il existe ici :** la clé HMAC était écrite dans `config.h`, versionné
+et poussé. Elle vit maintenant dans `secrets.h`, ignoré par Git.
+
+**À retenir :** `#if __has_include("secrets.h")` inclut le fichier seulement s'il
+existe. Au démarrage, `autoProvisionIfAbsent()` réécrit la NVS avec la clé
+compilée si elle diffère : la clé de `secrets.h` gagne toujours sur un
+provisionnement série. Changer la clé impose de reflasher la box et de mettre la
+même valeur dans `gateway.env`.
+
+**Exemple du projet :** `secrets.example.h` contient une valeur non hexadécimale,
+ignorée par le firmware tant qu'elle n'est pas remplacée.
+
+## Branche locale et branche distante
+
+**Rencontré dans :** les branches `TEST` des deux dépôts.
+
+**Pourquoi il existe ici :** les branches `TEST` créées sur GitHub n'étaient pas
+visibles sur le PC.
+
+**À retenir :** `git fetch` télécharge les nouveautés de GitHub sans toucher au
+code ; `origin/TEST` est la copie distante, `TEST` la branche locale de travail.
+`git pull` = `fetch` + fusion. Les modifications non commitées suivent un
+changement de branche.
+
+**Exemple du projet :** `iot_box/TEST` a 1 commit d'avance sur `origin/TEST`
+(« modification horodotage », pas encore poussé).
+
+## Anti-rebond (debounce)
+
+**Rencontré dans :** `src/status/component_monitor.cpp` (trame D2C).
+
+**Pourquoi il existe ici :** une seule mesure ratée (bruit I²C, PZEM lent) ne doit pas
+déclencher un SMS « composant perdu ». On exige 3 cycles consécutifs pour déclarer
+une perte et 3 pour un retour, et on espace les annonces d'au moins 300 s.
+
+**À retenir :** sans anti-rebond, un capteur qui oscille enverrait un SMS toutes les
+10 s. Le GPS et le GSM sont temporisés au temps (120 s), car leurs coupures
+normales durent plus longtemps qu'un cycle.
+
+**Exemple du projet :** test « oscillation » de `tests/d2c/d2c_host.cpp` : 30 cycles
+alternés, aucun D2C émis.
+
+## Machine à états pure, testable sur PC
+
+**Rencontré dans :** `ComponentMonitor` (aucun `#include <Arduino.h>`).
+
+**Pourquoi il existe ici :** la logique de décision reçoit les observations et l'heure
+en paramètres, au lieu de lire les capteurs ou `millis()` elle-même. On peut donc la
+compiler sur PC (MSVC) et rejouer des scénarios de plusieurs heures en une seconde.
+
+**À retenir :** séparer « décider » (pur, testé en host) de « lire / envoyer »
+(colle Arduino dans `iot_box.ino`, vérifiée par compilation et sur banc).
+
+**Exemple du projet :** `monitorComponents()` construit un `ComponentSample`, puis
+appelle `update()` ; `acknowledge()` n'est appelé que si la file NVS a accepté le SMS.
+
+## Observabilité : ce qu'un capteur peut prouver
+
+**Rencontré dans :** page web « Intégrité du kit », règle `SolarPresence`.
+
+**Pourquoi il existe ici :** la box est intercalée sur chaque câble (IN → shunt INA → OUT).
+Le shunt est un fil : IN et OUT sont toujours à la même tension. La box ne voit que la
+tension de celui qui « pousse » sur la ligne et le courant qui passe.
+
+**À retenir :** avant de promettre un état (« débranché »), chercher une mesure qui
+**diffère toujours** entre les deux cas. Batterie absente : 0 V au lieu de 22 V, prouvable.
+Appareil débranché ou éteint : 0 A dans les deux cas, impossible à distinguer — c'est au
+serveur, avec le contexte, de l'interpréter.
+
+**Exemple du projet :** « Onduleur » et « Sortie AC » de la page web sont la même ligne
+mesurée par le PZEM : la tension dit « onduleur présent », la puissance dit « charge qui consomme ».
+
+## Signature physique (tension PV)
+
+**Rencontré dans :** `SolarPresence` (`src/status/component_monitor.cpp`).
+
+**Pourquoi il existe ici :** branché ou débranché, un panneau donne 0 V la nuit. Mais de
+jour, même couvert, un panneau branché garde des dizaines de volts : les nuages font
+baisser le courant, pas la tension. Et un coucher de soleil fait chuter la tension en
+dizaines de minutes, un débranchement en une seconde.
+
+**À retenir :** la **vitesse** d'un changement est une information. Chute brutale → débranché
+(≈ 30 s) ; sombre en pleine journée → débranché (2 min) ; la nuit → impossible à savoir, on
+attend le matin. Une règle « 0 W » aurait donné de fausses alertes à chaque nuage.
+
+**Exemple du projet :** test « chute brutale » : 38 V puis 0,1 V au cycle suivant → absent,
+même sans horloge.
+
+## Source unique de vérité
+
+**Rencontré dans :** `solarPanelConnected()` (`iot_box.ino`), utilisée par `recordV2SensorStatus()`
+(LED/buzzer) et `monitorComponents()` (D2C).
+
+**Pourquoi il existe ici :** si l'alerte locale et le SMS calculaient chacun « panneau branché »
+de leur côté, ils finiraient par diverger : le technicien verrait la box au vert pendant que
+la page web dit « débranché ». `SolarPresence` garde aussi un historique (tension précédente) :
+l'appeler deux fois par cycle fausserait la détection de chute brutale.
+
+**À retenir :** une décision = un seul endroit qui la calcule, plusieurs consommateurs qui la lisent.
+
+**Exemple du projet :** dans `sampleWindow()`, `const bool solarConnected = solarPanelConnected(...)`
+est passé aux deux fonctions.
+
+## Indicateur d'état : montrer ce qui se passe, pas ce qui attend
+
+**Rencontré dans :** LED bleue, `updateSMSDeviceStatus()` (`src/status/device_status.cpp`).
+
+**Pourquoi il existe ici :** avant, la LED clignotait vite dès qu'un SMS attendait dans la file,
+même pendant les minutes d'attente entre deux retries. Maintenant elle clignote vite seulement
+pendant l'envoi réel (`AT+CMGS` en cours : `scheduler.activeIndex() >= 0`).
+
+**À retenir :** une LED a peu d'états ; chaque état doit répondre à une seule question visible
+par le technicien (réseau ? envoi ?). Les défauts ont leur propre LED (alerte).
+
+**Exemple du projet :** fixe = réseau trouvé, 1 s = recherche, 150 ms = envoi.

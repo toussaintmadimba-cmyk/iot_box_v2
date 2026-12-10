@@ -26,6 +26,10 @@ RTCData readRTC();
 // Indique si une date valide et une horloge active ont ete detectees.
 bool isRTCAvailable();
 
+// Enregistre une heure UTC en heure locale DS1302 (fuseau fixe de config.h).
+bool setRTCFromUtc(uint16_t y, uint8_t mo, uint8_t d, uint8_t h, uint8_t mi,
+                   uint8_t s, const char* sourceLabel);
+
 // Produit un timestamp ISO 8601 avec le decalage GMT configure.
 // Exemple : 2026-09-04T15:42:05+01:00
 bool formatRTCTimestamp(

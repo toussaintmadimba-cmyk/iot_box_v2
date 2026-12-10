@@ -401,3 +401,13 @@ appliqué par la création de ce document.
 
 La documentation d'intégration firmware et les limites matérielles sont dans
 [SMS_D2.md](SMS_D2.md). La validation bout en bout reste nécessaire avant terrain.
+
+## 13. D2C : état des composants
+
+Le firmware émet une trame urgente `D2C` quand un composant du kit disparaît ou revient (batterie, solaire, AC, charges DC, GPS, RTC, GSM), plus une trame initiale après chaque démarrage. La passerelle la publie sur `djua/test/<kit_id>/components/events`.
+
+- Format filaire et JSON : `DJUA_SMS/docs/sms_protocol_d2c.md`.
+- Règles de détection firmware : [SMS_D2C.md](SMS_D2C.md).
+- Règles backend (onduleur inféré, solaire de nuit, durées, chien de garde) : `DJUA_SMS/docs/backend_spec_d2c.md`.
+
+D2C partage la séquence, la clé HMAC, la file NVS et les règles d'idempotence de D2T2/D2E. Il ne modifie aucun champ de ces trames.

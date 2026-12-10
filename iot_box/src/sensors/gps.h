@@ -10,6 +10,13 @@
 
 using GPSData = djua::LocationFix;
 
+struct GpsUtcTime {
+    uint16_t year;
+    uint8_t month, day, hour, minute, second;
+    uint32_t ageMs;
+    bool valid;
+};
+
 void initGPS();
 
 // A appeler continuellement dans loop()
@@ -26,5 +33,8 @@ bool isGPSLocationUsable(
 
 // Indique si le GPS dispose actuellement d'une position valide et recente
 bool hasGPSFix();
+
+// Heure UTC NMEA independante du FIX de position ; age compense a la seconde.
+GpsUtcTime readGPSUtcTime();
 
 #endif

@@ -1,0 +1,2 @@
+# Secrets locaux (cle HMAC du boitier)
+iot_box/src/secrets.h

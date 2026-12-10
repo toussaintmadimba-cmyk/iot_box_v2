@@ -18,6 +18,8 @@ const char* const alertNames[] = {"NONE", "WARNING", "CRITICAL", "GEOFENCE"};
 static_assert(SYSTEM_BOOT_BLINK_MS > 0 && COMM_SLOW_BLINK_MS > 0 &&
               COMM_FAST_BLINK_MS > 0 && ALERT_WARNING_BLINK_MS > 0 &&
               ALERT_CRITICAL_BLINK_MS > 0, "Durees LED invalides");
+static_assert(ALERT_BURST_ON_MS > 0 && ALERT_BURST_ON_MS <= ALERT_BURST_PERIOD_MS,
+              "Rafale LED d'alerte invalide");
 static_assert(SYSTEM_HEARTBEAT_ON_MS > 0 &&
               SYSTEM_HEARTBEAT_ON_MS < SYSTEM_HEARTBEAT_PERIOD_MS,
               "Heartbeat invalide");
@@ -146,8 +148,10 @@ void updateIndicators() {
         (commState != COMM_OFFLINE && ((now - commSince) / commInterval) % 2 == 0));
     const uint32_t alertInterval = alertState == ALERT_WARNING
         ? ALERT_WARNING_BLINK_MS : ALERT_CRITICAL_BLINK_MS;
-    led(LED_ALERT_PIN, alertState != ALERT_NONE &&
-        ((now - alertSince) / alertInterval) % 2 == 0);
+    const uint32_t alertElapsed = now - alertSince;
+    const bool inBurst = alertElapsed % ALERT_BURST_PERIOD_MS < ALERT_BURST_ON_MS;
+    led(LED_ALERT_PIN, alertState != ALERT_NONE && inBurst &&
+        (alertElapsed / alertInterval) % 2 == 0);
 }
 
 void setSystemIndicatorState(SystemIndicatorState state) {

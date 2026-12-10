@@ -47,4 +47,27 @@ const char* d2ErrorName(D2Error error);
 // Conversion pure de la date locale DS1302 en epoch UTC, sans heure inventee.
 bool d2UtcEpoch(uint16_t year, uint8_t month, uint8_t day, uint8_t hour,
                 uint8_t minute, uint8_t second, int offsetMinutes, uint32_t& epoch);
+
+// D2C : changement d'etat des composants du kit (docs/SMS_D2C.md).
+// D2C,DEV,SEQ,RTC,UPTIME,CHG,STATE,FAULTS,CSQ,FLAGS,AUTH
+enum class D2CComponent : uint8_t { Battery, Solar, Ac, DcLoads, Gps, Rtc, Gsm, Count };
+constexpr uint8_t D2C_COMPONENT_MASK = 0x7F;
+constexpr unsigned D2C_FAULT_SLOTS = 5; // BAT, SOL, AC, DC, GPS : 4 bits chacun
+constexpr uint8_t D2C_FLAG_RTC = 1, D2C_FLAG_BOOT = 2;
+constexpr uint8_t D2C_CSQ_UNKNOWN = 99;
+constexpr uint8_t D2C_GPS_NO_FIX = 9; // aligne sur MeasureFault::Timeout
+struct D2CFrame {
+    char device[33] = {};
+    uint32_t sequence = 0, rtc = 0, uptime = 0;
+    uint8_t changed = 0, state = 0;   // bit i = D2CComponent i ; state 1 = present
+    uint32_t faults = 0;              // quartet i = code MeasureFault du slot i
+    uint8_t csq = D2C_CSQ_UNKNOWN;
+    uint8_t flags = 0;
+};
+inline uint8_t d2cBit(D2CComponent component) { return static_cast<uint8_t>(1U << static_cast<unsigned>(component)); }
+inline uint8_t d2cFault(uint32_t faults, unsigned slot) { return static_cast<uint8_t>((faults >> (4 * slot)) & 0xF); }
+D2Error encodeD2C(const D2CFrame& frame, const uint8_t* key, bool requireAuth,
+                  D2Hmac hmac, char output[D2_SMS_CAPACITY]);
+D2Error decodeD2C(const char* sms, const uint8_t* key, bool requireAuth,
+                  D2Hmac hmac, D2CFrame& frame);
 }

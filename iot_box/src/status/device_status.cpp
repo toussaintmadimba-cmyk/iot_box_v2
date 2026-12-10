@@ -9,7 +9,7 @@
 
 namespace {
 uint32_t powerFailures = 0, powerUnavailable = 0, acFailures = 0;
-uint32_t solarFailures = 0, solarUnavailable = 0;
+uint32_t solarFailures = 0, solarUnavailable = 0, solarDisconnected = 0;
 uint32_t dcFailures = 0, dcUnavailable = 0;
 uint32_t telemetryFailures = 0;
 bool rtcInvalid = false, geofenceAlarmActive = false;
@@ -41,7 +41,8 @@ void refreshAlert(bool announce = true) {
     const bool acWarning = PZEM_HARDWARE_CONFIGURED && acFailures >= SENSOR_WARNING_FAILURE_COUNT;
     const bool solarWarning = V2_SOLAR_CONFIGURED &&
         (solarFailures >= SENSOR_WARNING_FAILURE_COUNT ||
-         solarUnavailable >= SENSOR_WARNING_FAILURE_COUNT);
+         solarUnavailable >= SENSOR_WARNING_FAILURE_COUNT ||
+         solarDisconnected >= SENSOR_WARNING_FAILURE_COUNT);
     const bool critical = powerUnavailable >= BATTERY_SENSOR_CRITICAL_FAILURE_COUNT ||
                           (powerWarning && acWarning) || batteryCritical;
     const bool dcWarning = (V2_DC_CONFIGURED || V2_TV_CONFIGURED) &&
@@ -81,7 +82,7 @@ void initDeviceStatus(bool powerAvailable, bool rtcValid) {
     powerFailures = powerAvailable ? 0 : 1;
     powerUnavailable = powerFailures;
     acFailures = telemetryFailures = 0;
-    solarFailures = solarUnavailable = 0;
+    solarFailures = solarUnavailable = solarDisconnected = 0;
     dcFailures = dcUnavailable = 0;
     rtcInvalid = !rtcValid;
     geofenceAlarmActive = batteryWarning = batteryCritical = false;
@@ -94,11 +95,13 @@ void initDeviceStatus(bool powerAvailable, bool rtcValid) {
 }
 
 void recordV2SensorStatus(const bool sensorPresent[6], const bool valid[6], bool acValid,
-                          bool rtcValid, float batteryVoltage) {
+                          bool rtcValid, float batteryVoltage, bool solarConnected) {
     countFailure(powerFailures, V2_BATTERY_CONFIGURED && !valid[0]);
     countFailure(powerUnavailable, V2_BATTERY_CONFIGURED && !sensorPresent[0]);
     countFailure(solarFailures, V2_SOLAR_CONFIGURED && !valid[1]);
     countFailure(solarUnavailable, V2_SOLAR_CONFIGURED && !sensorPresent[1]);
+    // Panneau debranche (tension PV) : meme anti-rebond de 3 cycles que D2C.
+    countFailure(solarDisconnected, V2_SOLAR_CONFIGURED && !solarConnected);
     bool dcFailed = false, dcMissing = false;
     for (unsigned i = 2; i < 6; ++i) {
         const bool enabled = i == 5 ? V2_TV_CONFIGURED : V2_DC_CONFIGURED;
@@ -177,13 +180,13 @@ void recordSMSTelemetryStatus(bool acceptedByModem) {
     refreshAlert();
 }
 
-void updateSMSDeviceStatus(bool registered, bool connecting, bool healthy, bool pending, bool fault) {
-    // Aucun diagnostic Wi-Fi/MQTT en production SMS. ONLINE indique uniquement
-    // le transport modem disponible, jamais la confirmation du backend.
+void updateSMSDeviceStatus(bool registered, bool searching, bool sending, bool fault) {
+    // Aucun diagnostic Wi-Fi/MQTT en production SMS. LED COMM : fixe = reseau
+    // trouve, lente = recherche, rapide = SMS en cours d'envoi (AT+CMGS).
     mqttMissing = mqttWarning = httpHealthy = false;
     smsWarning = fault;
     setCommunicationIndicatorState(!registered
-        ? (connecting ? COMM_CONNECTING : COMM_OFFLINE)
-        : (healthy && !pending ? COMM_ONLINE : COMM_TRANSPORT_PENDING));
+        ? (searching ? COMM_CONNECTING : COMM_OFFLINE)
+        : (sending ? COMM_TRANSPORT_PENDING : COMM_ONLINE));
     refreshAlert();
 }

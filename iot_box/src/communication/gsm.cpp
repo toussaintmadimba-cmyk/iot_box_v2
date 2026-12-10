@@ -1,4 +1,7 @@
 #include "gsm.h"
+#include "../config.h"
+#include "../sensors/rtc_sync_logic.h"
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,11 +29,77 @@ int registrationStatus(const char* data) {
     return static_cast<int>(value);
 }
 }
+
+bool parseCclk(const char* line, ModemTime& out) {
+    out = {};
+    if (!line) return false;
+    while (*line && isspace(static_cast<unsigned char>(*line))) ++line;
+    static const char prefix[] = "+CCLK:";
+    if (strncmp(line, prefix, sizeof(prefix) - 1) != 0) return false;
+    line += sizeof(prefix) - 1;
+    while (*line == ' ' || *line == '\t') ++line;
+    if (*line++ != '"') return false;
+
+    const auto readTwoDigits = [](const char*& cursor, uint8_t& value) {
+        if (cursor[0] < '0' || cursor[0] > '9' || cursor[1] < '0' || cursor[1] > '9') return false;
+        value = static_cast<uint8_t>((cursor[0] - '0') * 10 + cursor[1] - '0');
+        cursor += 2;
+        return true;
+    };
+    uint8_t year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0, quarters = 0;
+    if (!readTwoDigits(line, year) || *line++ != '/' ||
+        !readTwoDigits(line, month) || *line++ != '/' ||
+        !readTwoDigits(line, day) || *line++ != ',' ||
+        !readTwoDigits(line, hour) || *line++ != ':' ||
+        !readTwoDigits(line, minute) || *line++ != ':' ||
+        !readTwoDigits(line, second)) return false;
+
+    int sign = 1;
+    if (*line == '+' || *line == '-') {
+        if (*line++ == '-') sign = -1;
+    }
+    if (!readTwoDigits(line, quarters) || quarters > 56 || *line++ != '"') return false;
+    while (*line && isspace(static_cast<unsigned char>(*line))) ++line;
+    if (*line) return false;
+
+    ModemTime parsed;
+    parsed.year = static_cast<uint16_t>(2000U + year);
+    parsed.month = month; parsed.day = day; parsed.hour = hour;
+    parsed.minute = minute; parsed.second = second;
+    parsed.offsetMinutes = static_cast<int16_t>(sign * quarters * 15);
+    RtcCalendarTime local{parsed.year, parsed.month, parsed.day, parsed.hour,
+                          parsed.minute, parsed.second};
+    int64_t utcEpoch = 0;
+    if (parsed.year < RTC_MIN_PLAUSIBLE_YEAR ||
+        !rtcCalendarToEpoch(local, parsed.offsetMinutes, utcEpoch) ||
+        !rtcEpochIsPlausible(utcEpoch, RTC_MIN_PLAUSIBLE_YEAR)) return false;
+    out = parsed;
+    return true;
+}
+
+bool modemTimeToUtc(const ModemTime& local, ModemTime& utc) {
+    utc = {};
+    RtcCalendarTime localCalendar{local.year, local.month, local.day, local.hour,
+                                  local.minute, local.second};
+    int64_t epoch = 0;
+    RtcCalendarTime utcCalendar;
+    if (!rtcCalendarToEpoch(localCalendar, local.offsetMinutes, epoch) ||
+        !rtcEpochToCalendar(epoch, 0, utcCalendar) ||
+        !rtcEpochIsPlausible(epoch, RTC_MIN_PLAUSIBLE_YEAR)) return false;
+    utc.year = utcCalendar.year; utc.month = utcCalendar.month; utc.day = utcCalendar.day;
+    utc.hour = utcCalendar.hour; utc.minute = utcCalendar.minute; utc.second = utcCalendar.second;
+    utc.offsetMinutes = 0;
+    return true;
+}
+
 void GsmEngine::begin(bool configured, uint32_t now) {
     state_ = configured ? GsmState::Backoff : GsmState::Disabled;
     since_ = now - retryInterval_; result_ = GsmResult::None; fault_ = GsmFault::None;
     registered_ = simReady_ = polling_ = false; used_ = 0;
     lteRegistered_ = csRegistered_ = smsSupported_ = serviceCentre_ = false; errorCode_ = -1;
+    networkTimeSyncRequested_ = networkTimeSyncAttempted_ = false;
+    clockRequested_ = clockQueryForTime_ = clockAvailable_ = false; clockResult_ = {};
+    signalQueried_ = signalKnown_ = false; signal_ = 99;
 }
 void GsmEngine::startCommand(uint32_t now) {
     state_ = GsmState::Initializing; since_ = now; used_ = 0;
@@ -55,6 +124,33 @@ void GsmEngine::fail(uint32_t now, GsmFault fault) {
 }
 void GsmEngine::line(uint32_t now) {
     line_[used_] = 0; used_ = 0;
+    if (state_ == GsmState::ClockQuery) {
+        if (clockQueryForTime_ && !strncmp(line_, "+CCLK:", 6)) {
+            ModemTime parsed;
+            if (parseCclk(line_, parsed)) { clockResult_ = parsed; clockAvailable_ = true; }
+            return;
+        }
+        if (!strcmp(line_, "OK") || !strcmp(line_, "ERROR") ||
+            !strncmp(line_, "+CMS ERROR", 10) || !strncmp(line_, "+CME ERROR", 10)) {
+            finishClockCommand(now);
+        }
+        return;
+    }
+    if (state_ == GsmState::SignalQuery) {
+        if (!strncmp(line_, "+CSQ:", 5)) {
+            char* end = nullptr;
+            const long rssi = strtol(line_ + 5, &end, 10);
+            if (end != line_ + 5 && *end == ',' && ((rssi >= 0 && rssi <= 31) || rssi == 99)) {
+                signal_ = static_cast<uint8_t>(rssi); signalKnown_ = rssi != 99; signalAt_ = now;
+            }
+            return;
+        }
+        if (!strcmp(line_, "OK") || !strcmp(line_, "ERROR") ||
+            !strncmp(line_, "+CMS ERROR", 10) || !strncmp(line_, "+CME ERROR", 10)) {
+            finishSignalQuery();
+        }
+        return;
+    }
     if (!strcmp(line_, "+CPIN: READY")) simReady_ = true;
     if (!strncmp(line_, "+CREG:", 6)) {
         const int registration = registrationStatus(line_ + 6);
@@ -142,12 +238,21 @@ void GsmEngine::update(uint32_t now) {
         } else if (c == '\n') { if (used_) line(now); }
         else if (c != '\r') {
             if (used_ == 0 && c == ' ' && state_ == GsmState::Submitting) continue;
-            if (used_ + 1 >= sizeof(line_)) { fail(now, GsmFault::LineTooLong); break; }
+            if (used_ + 1 >= sizeof(line_)) {
+                if (state_ == GsmState::ClockQuery) finishClockCommand(now);
+                else if (state_ == GsmState::SignalQuery) finishSignalQuery();
+                else fail(now, GsmFault::LineTooLong);
+                break;
+            }
             line_[used_++] = c;
         }
     }
     if (state_ == GsmState::Backoff && now - since_ >= retryInterval_) {
         step_ = 0; startCommand(now);
+    } else if (state_ == GsmState::ClockQuery && now - since_ >= clockTimeout_) {
+        finishClockCommand(now); // Echec facultatif : aucun fault/backoff SMS.
+    } else if (state_ == GsmState::SignalQuery && now - since_ >= clockTimeout_) {
+        finishSignalQuery(); // Idem : CSQ reste simplement inconnu.
     } else if ((state_ == GsmState::Initializing || state_ == GsmState::Prompt) &&
                now - since_ >= commandTimeout_) fail(now, GsmFault::PromptTimeout);
     else if (state_ == GsmState::Submitting && now - since_ >= submitTimeout_) fail(now, GsmFault::SubmitTimeout);
@@ -155,6 +260,77 @@ void GsmEngine::update(uint32_t now) {
         step_ = 4; polling_ = true; registered_ = false; startCommand(now);
     }
 }
+
+bool GsmEngine::requestNetworkTimeSync(uint32_t now) {
+    (void)now;
+    if (!ready() || networkTimeSyncAttempted_ || networkTimeSyncRequested_) return false;
+    networkTimeSyncRequested_ = true;
+    return true;
+}
+
+bool GsmEngine::requestClock(uint32_t now) {
+    (void)now;
+    if (!ready() || result_ != GsmResult::None || clockRequested_ || clockAvailable_) return false;
+    clockRequested_ = true;
+    return true;
+}
+
+bool GsmEngine::serviceClockRequest(uint32_t now, bool smsQueueEmpty) {
+    if (!smsQueueEmpty || !ready() || busy() || result_ != GsmResult::None) return false;
+    const bool configureNetworkTime = networkTimeSyncRequested_ && !networkTimeSyncAttempted_;
+    if (!configureNetworkTime && !clockRequested_) return false;
+
+    const char* command = configureNetworkTime ? "AT+CLTS=1\r" : "AT+CCLK?\r";
+    if (configureNetworkTime) {
+        networkTimeSyncRequested_ = false;
+        networkTimeSyncAttempted_ = true;
+        clockQueryForTime_ = false;
+    } else {
+        clockRequested_ = false;
+        clockAvailable_ = false;
+        clockQueryForTime_ = true;
+    }
+    state_ = GsmState::ClockQuery;
+    since_ = now;
+    used_ = 0;
+    if (!io_.write(command, strlen(command))) finishClockCommand(now);
+    return true;
+}
+
+void GsmEngine::finishClockCommand(uint32_t now) {
+    (void)now;
+    state_ = GsmState::Ready;
+    used_ = 0;
+    clockQueryForTime_ = false;
+}
+
+bool GsmEngine::serviceSignalQuery(uint32_t now, bool smsQueueEmpty) {
+    if (!smsQueueEmpty || !ready() || busy() || result_ != GsmResult::None) return false;
+    if (signalQueried_ && now - signalQueriedAt_ < signalInterval_) return false;
+    signalQueried_ = true; signalQueriedAt_ = now;
+    state_ = GsmState::SignalQuery; since_ = now; used_ = 0;
+    static const char command[] = "AT+CSQ\r";
+    if (!io_.write(command, sizeof(command) - 1)) finishSignalQuery();
+    return true;
+}
+
+void GsmEngine::finishSignalQuery() {
+    state_ = GsmState::Ready;
+    used_ = 0;
+}
+
+uint8_t GsmEngine::signalQuality(uint32_t now, uint32_t maxAge) const {
+    return signalKnown_ && now - signalAt_ <= maxAge ? signal_ : 99;
+}
+
+bool GsmEngine::takeClock(ModemTime& out) {
+    if (!clockAvailable_) return false;
+    out = clockResult_;
+    clockResult_ = {};
+    clockAvailable_ = false;
+    return true;
+}
+
 bool GsmEngine::submit(const char* receiver, const char* sms, uint32_t now) {
     size_t septets = 0;
     if (!ready() || !registered_ || !smsConfigured() ||

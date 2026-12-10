@@ -14,9 +14,14 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <SoftwareSerial.h>
+#include <math.h>
 
 // 1. Configuration et brochage
 #include "src/config.h"
+// Garde : une macro absente vaut 0 dans un #if et desactiverait la fonction sans erreur.
+#if !defined(COMPONENT_MONITOR_ENABLED) || !defined(SOLAR_VOLTAGE_RULE_ENABLED)
+#error "config.h incomplet : reglages D2C/solaire absents (fichier ecrase par une ancienne version ?)"
+#endif
 #include "src/pins.h"
 
 // 2. Pilotes electriques V2 (I2C et Modbus)
@@ -27,6 +32,7 @@
 // 3. Capteurs environnementaux et horloge
 #include "src/sensors/gps.h"
 #include "src/sensors/rtc_ds1302.h"
+#include "src/sensors/rtc_sync.h"
 #include "src/geofencing/geofence.h"
 
 // 4. Integration energetique et modeles de telemetrie
@@ -41,6 +47,7 @@
 // 6. Supervision locale et signalisation (LEDs + Buzzer)
 #include "src/indicators/indicators.h"
 #include "src/status/device_status.h"
+#include "src/status/component_monitor.h"
 
 // =====================================================================
 // ADAPTATEURS MATERIELS & INSTANCES GLOBALES
@@ -116,6 +123,32 @@ Pzem004t pzem(pzemIo, PZEM_MODBUS_ADDRESS, PZEM_REPLY_TIMEOUT_MS);
 GnssProvider gnss;
 LocationService location(gnss);
 
+#if DJUA_COMM_PROFILE == DJUA_PROFILE_SMS_PRODUCTION && COMPONENT_MONITOR_ENABLED
+// Detection des pertes/retours de composants (trame D2C)
+ComponentMonitorConfig componentMonitorConfig() {
+    ComponentMonitorConfig config;
+    config.lostCycles = COMPONENT_LOST_CYCLES;
+    config.foundCycles = COMPONENT_FOUND_CYCLES;
+    config.minIntervalMs = COMPONENT_MIN_INTERVAL_MS;
+    config.lostAfterMs[static_cast<unsigned>(D2CComponent::Gps)] = GPS_LOST_AFTER_MS;
+    config.lostAfterMs[static_cast<unsigned>(D2CComponent::Gsm)] = GSM_LOST_AFTER_MS;
+    return config;
+}
+ComponentMonitor componentMonitor(componentMonitorConfig());
+#endif
+#if SOLAR_VOLTAGE_RULE_ENABLED
+// Panneau branche ou non : une seule decision, partagee par l'alerte locale et D2C.
+SolarPresenceConfig solarPresenceConfig() {
+    SolarPresenceConfig config;
+    config.presentV = SOLAR_PRESENT_V;
+    config.dropFromV = SOLAR_DROP_FROM_V;
+    config.dayAbsentMs = SOLAR_DAY_ABSENT_MS;
+    config.darkMaxMs = SOLAR_DARK_MAX_MS;
+    return config;
+}
+SolarPresence solarPresence(solarPresenceConfig());
+#endif
+
 // Etats d'acquisition et fenetres d'integration energetique (0:BAT, 1:SOL, 2:DC1, 3:DC2, 4:DC3, 5:TV)
 ElectricalReading readings[6];
 EnergyWindow windows[6];
@@ -127,6 +160,10 @@ uint32_t lastAcquisition = 0;
 uint32_t lastPoll = 0;
 uint32_t lastGeofence = 0;
 uint32_t windowStart = 0;
+#if DJUA_COMM_PROFILE != DJUA_PROFILE_SMS_PRODUCTION
+uint32_t lastTelemetryAcceptedAt = 0;
+bool hasAcceptedTelemetry = false;
+#endif
 
 // Verification a la compilation de l'absence de conflit de broches avec le PZEM
 constexpr bool reservedPin(int pin) {
@@ -205,6 +242,185 @@ static bool collectAcquisition(uint32_t now) {
     return true;
 }
 
+/** Affiche les mesures techniques du cycle sans relancer de lecture capteur. */
+static void logTechnicalSummary(const djua::ElectricalReading* r,
+                                const djua::AcReading& ac,
+                                uint32_t now) {
+#if LOG_TECHNICAL_SUMMARY
+    Serial.println("[MESURES TECHNIQUES]");
+
+    if (V2_SOLAR_CONFIGURED && r[1].valid && isfinite(r[1].voltage) &&
+        isfinite(r[1].current) && isfinite(r[1].power)) {
+        Serial.printf("  Solaire    : %.1f V | %.1f A | %.0f W\n",
+            r[1].voltage, r[1].current, r[1].power);
+    } else {
+        Serial.println("  Solaire    : -- V | -- A | -- W");
+    }
+
+    if (V2_BATTERY_CONFIGURED && r[0].valid && isfinite(r[0].voltage) &&
+        isfinite(r[0].current)) {
+        const double current = r[0].current; // INA228 applique deja BATTERY_CURRENT_POLARITY.
+        const bool powerFinite = isfinite(r[0].power);
+        const long powerW = powerFinite ? lround(fabs(r[0].power)) : 0;
+        const char* state = "Repos";
+        if (fabs(current) >= BATTERY_IDLE_CURRENT_A) {
+            if (current > 0) state = "En charge";
+            else if (current < 0) state = "En décharge";
+        }
+        if (powerFinite) {
+            Serial.printf("  Batterie   : %.1f V | %.1f A | %ld W | %s\n",
+                r[0].voltage, fabs(current), powerW, state);
+        } else {
+            Serial.printf("  Batterie   : %.1f V | %.1f A | -- W | %s\n",
+                r[0].voltage, fabs(current), state);
+        }
+    } else if (V2_BATTERY_CONFIGURED &&
+               r[0].fault == djua::MeasureFault::Range &&
+               isfinite(r[0].voltage) && r[0].voltage > 0.0) {
+        Serial.printf("  Batterie   : %.1f V | -- A | -- W | État inconnu\n",
+            r[0].voltage);
+    } else {
+        Serial.println("  Batterie   : -- V | -- A | -- W | État inconnu");
+    }
+
+    if (PZEM_HARDWARE_CONFIGURED && ac.electric.valid &&
+        isfinite(ac.electric.voltage) && isfinite(ac.electric.current) &&
+        isfinite(ac.electric.power)) {
+        Serial.printf("  Sortie AC  : %.0f V | %.1f A | %.0f W\n",
+            ac.electric.voltage, ac.electric.current, ac.electric.power);
+    } else {
+        Serial.println("  Sortie AC  : -- V | -- A | -- W");
+    }
+
+    const djua::LocationFix fix = location.read(GPS_MAX_AGE_MS);
+    const char* position = fix.valid ? "Confirmée" : "Non confirmée";
+    uint32_t ageMs = 0;
+#if DJUA_COMM_PROFILE == DJUA_PROFILE_SMS_PRODUCTION
+    const bool hasTransmission = getLastTransmissionAgeMs(ageMs);
+#else
+    const bool hasTransmission = hasAcceptedTelemetry;
+    if (hasTransmission) ageMs = now - lastTelemetryAcceptedAt;
+#endif
+    if (!hasTransmission) {
+        Serial.printf("  GPS / GSM  : Position %s | Dernière transmission Aucune transmission\n",
+            position);
+    } else if (ageMs / 1000UL < 60UL) {
+        Serial.printf("  GPS / GSM  : Position %s | Dernière transmission il y a %lu s\n",
+            position, static_cast<unsigned long>(ageMs / 1000UL));
+    } else if (ageMs / 60000UL < 60UL) {
+        Serial.printf("  GPS / GSM  : Position %s | Dernière transmission il y a %lu min\n",
+            position, static_cast<unsigned long>(ageMs / 60000UL));
+    } else {
+        Serial.printf("  GPS / GSM  : Position %s | Dernière transmission il y a %lu h\n",
+            position, static_cast<unsigned long>(ageMs / 3600000UL));
+    }
+#else
+    (void)r;
+    (void)ac;
+    (void)now;
+#endif
+}
+
+/** Energie de la periode telle qu'envoyee (energy_interval_wh) ; "--" = periode incomplete, non transmise. */
+static void logPeriodEnergy(const djua::TelemetryV3& frame) {
+    char text[6][24];
+    const djua::ElectricalSlot* slots[6] = {&frame.solar, &frame.ac.electric,
+                                            &frame.dc[0], &frame.dc[1], &frame.dc[2], &frame.dc[3]};
+    for (unsigned i = 0; i < 6; ++i) {
+        if (slots[i]->energyComplete) snprintf(text[i], sizeof(text[i]), "%.2f Wh", slots[i]->energyWh);
+        else snprintf(text[i], sizeof(text[i]), "-- (incomplet)");
+    }
+    const auto dc = djua::aggregateDcLoad(frame.dc);
+    char dcTotal[24] = "-- (incomplet)";
+    if (dc.electric.energyComplete) snprintf(dcTotal, sizeof(dcTotal), "%.2f Wh", dc.electric.energyWh);
+    char battery[24] = "--";
+    if (frame.battery.energyComplete) snprintf(battery, sizeof(battery), "%+.2f Wh", frame.battery.energyWh);
+    Serial.printf("[D2T2 Wh] periode=%lu s | SOL %s | AC %s | DC total %s (%u voies) | DC1 %s | DC2 %s | DC3 %s | TV %s\n",
+        static_cast<unsigned long>(frame.interval), text[0], text[1], dcTotal,
+        static_cast<unsigned>(dc.measuredCount), text[2], text[3], text[4], text[5]);
+    Serial.printf("[D2T2 Wh] BAT %s (local : + = charge, non transmis dans D2T2)\n", battery);
+}
+
+/** Panneau solaire branche ? Capteur muet : non. Sinon la tension PV distingue panneau debranche et nuit. */
+static bool solarPanelConnected(const djua::ElectricalReading& r, const RTCData& clock, uint32_t now) {
+    if (djua::componentSensorMissing(static_cast<uint8_t>(r.fault))) return false;
+#if SOLAR_VOLTAGE_RULE_ENABLED
+    const djua::SolarDaylight daylight = !(clock.valid && clock.running) ? djua::SolarDaylight::Unknown
+        : clock.hour >= SOLAR_DAY_START_HOUR && clock.hour < SOLAR_DAY_END_HOUR
+            ? djua::SolarDaylight::Day : djua::SolarDaylight::Night;
+    return r.valid ? solarPresence.observe(static_cast<float>(r.voltage), daylight, now) : solarPresence.skip();
+#else
+    (void)clock; (void)now;
+    return true;
+#endif
+}
+
+#if DJUA_COMM_PROFILE == DJUA_PROFILE_SMS_PRODUCTION && COMPONENT_MONITOR_ENABLED
+/** Construit l'observation du cycle (sans nouvelle lecture capteur) et met en file un D2C si un composant change. */
+static void monitorComponents(const djua::ElectricalReading* r, const djua::AcReading& ac,
+                              bool solarConnected, const RTCData& clock, uint32_t now) {
+    using djua::D2CComponent;
+    const auto index = [](D2CComponent component) { return static_cast<unsigned>(component); };
+    djua::ComponentSample sample;
+
+    const unsigned bat = index(D2CComponent::Battery);
+    sample.configured[bat] = V2_BATTERY_CONFIGURED;
+    sample.present[bat] = r[0].valid; // capteur muet ou tension < BATTERY_MIN_VALID_V
+    sample.fault[bat] = static_cast<uint8_t>(r[0].fault);
+
+    const unsigned sol = index(D2CComponent::Solar);
+    sample.configured[sol] = V2_SOLAR_CONFIGURED;
+    sample.present[sol] = solarConnected;
+    sample.fault[sol] = static_cast<uint8_t>(r[1].fault);
+
+    const unsigned acSlot = index(D2CComponent::Ac);
+    sample.configured[acSlot] = PZEM_HARDWARE_CONFIGURED;
+    sample.present[acSlot] = ac.electric.valid && ac.electric.voltage >= AC_LOST_VOLTAGE_V;
+    sample.fault[acSlot] = static_cast<uint8_t>(ac.electric.fault);
+
+    const unsigned dcSlot = index(D2CComponent::DcLoads);
+    sample.configured[dcSlot] = V2_DC_CONFIGURED || V2_TV_CONFIGURED;
+    for (unsigned i = 2; i < 6; ++i) {
+        const bool channelConfigured = i == 5 ? V2_TV_CONFIGURED : V2_DC_CONFIGURED;
+        if (!channelConfigured) continue;
+        if (r[i].valid) sample.present[dcSlot] = true;
+        else if (!sample.fault[dcSlot]) sample.fault[dcSlot] = static_cast<uint8_t>(r[i].fault);
+    }
+
+    const unsigned gps = index(D2CComponent::Gps);
+    sample.configured[gps] = true;
+    sample.present[gps] = location.read(GPS_MAX_AGE_MS).valid;
+    sample.fault[gps] = sample.present[gps] ? 0 : djua::D2C_GPS_NO_FIX;
+
+    const unsigned rtc = index(D2CComponent::Rtc);
+    sample.configured[rtc] = true;
+    sample.present[rtc] = clock.valid && clock.running;
+
+    const unsigned gsm = index(D2CComponent::Gsm);
+    sample.configured[gsm] = GSM_HARDWARE_CONFIGURED;
+    sample.present[gsm] = isSMSNetworkRegistered();
+
+    const djua::ComponentReport report = componentMonitor.update(sample, now);
+    if (!report.emit) return;
+    djua::D2CFrame frame;
+    frame.uptime = now;
+    frame.changed = report.changed;
+    frame.state = report.state;
+    frame.faults = report.faults;
+    frame.csq = smsSignalQuality();
+    if (clock.valid && clock.running && djua::d2UtcEpoch(
+            clock.year, clock.month, clock.day, clock.hour, clock.minute, clock.second,
+            RTC_GMT_OFFSET_MINUTES, frame.rtc)) {
+        frame.flags |= djua::D2C_FLAG_RTC;
+    } else {
+        frame.rtc = 0;
+    }
+    if (report.boot) frame.flags |= djua::D2C_FLAG_BOOT;
+    // Non acquitte si la file refuse : le changement est repropose au cycle suivant.
+    if (enqueueSMSComponents(frame)) componentMonitor.acknowledge(report, now);
+}
+#endif
+
 /** Integre les energies de la fenetre et met en file le SMS D2T2 lorsque la periode est ecoulee. */
 static void sampleWindow(uint32_t now) {
     const djua::AcReading ac = pzem.reading(now, PZEM_MAX_AGE_MS);
@@ -232,7 +448,13 @@ static void sampleWindow(uint32_t now) {
         static_cast<unsigned long>(ac.counterWh), acWindow.complete(now));
 
     const RTCData clock = readRTC();
-    recordV2SensorStatus(available, valid, ac.electric.valid, clock.valid, static_cast<float>(readings[0].voltage));
+    logTechnicalSummary(readings, ac, now);
+    const bool solarConnected = solarPanelConnected(readings[1], clock, now);
+    recordV2SensorStatus(available, valid, ac.electric.valid, clock.valid,
+                         static_cast<float>(readings[0].voltage), solarConnected);
+#if DJUA_COMM_PROFILE == DJUA_PROFILE_SMS_PRODUCTION && COMPONENT_MONITOR_ENABLED
+    monitorComponents(readings, ac, solarConnected, clock, now);
+#endif
 
 #if DJUA_COMM_PROFILE == DJUA_PROFILE_SMS_PRODUCTION
     if (now - windowStart < D2_PERIOD_SECONDS * 1000UL) return;
@@ -267,17 +489,20 @@ static void sampleWindow(uint32_t now) {
         if (ac.counterValid) frame.ac.counterWh = ac.counterWh;
     }
 
+    logPeriodEnergy(frame);
 #if DJUA_COMM_PROFILE == DJUA_PROFILE_SMS_PRODUCTION
     enqueueSMS(buildD2TelemetryFrame(frame));
 #else
     const TelemetryData data = buildV3Telemetry(frame, clock);
+    bool accepted = false;
 #if DJUA_COMM_PROFILE == DJUA_PROFILE_MQTT_TEST
-    const bool accepted = sendTelemetryToMQTT(data);
+    accepted = sendTelemetryToMQTT(data);
     recordTelemetryStatus(accepted, false);
 #else
-    const bool accepted = sendTelemetryToBackend(data);
+    accepted = sendTelemetryToBackend(data);
     recordTelemetryStatus(false, accepted);
 #endif
+    if (accepted) { lastTelemetryAcceptedAt = millis(); hasAcceptedTelemetry = true; }
 #endif
 
     for (unsigned i = 0; i < 6; ++i) {
@@ -372,7 +597,7 @@ void setup() {
     initRTC();
     initDeviceStatus(true, isRTCAvailable());
 
-    // 5. Transport de communication (SMS A7670 en production, ou Wi-Fi/MQTT en test)
+    // 5. Transport de communication (SMS SIM800 en production, ou Wi-Fi/MQTT en test)
 #if DJUA_COMM_PROFILE == DJUA_PROFILE_SMS_PRODUCTION
     initSMS();
 #else
@@ -401,6 +626,7 @@ void loop() {
     // 1. Signalisation locale, lecture continue du flux GPS et verification Geofence
     updateIndicators();
     location.update();
+    updateRTCSync(now);
     checkGeofence(now);
 
     // 2. Lecture asynchrone du compteur AC PZEM-004T
@@ -415,9 +641,8 @@ void loop() {
     updateSMS();
     updateSMSDeviceStatus(
         isSMSNetworkRegistered(),
-        isSMSConnecting(),
-        isSMSHealthy(),
-        hasPendingSMS(),
+        isSMSHardwareConfigured(),
+        isSMSSending(),
         isSMSFaulted()
     );
 #else

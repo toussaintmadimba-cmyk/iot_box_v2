@@ -7,6 +7,9 @@
 
 //  MONITEUR SERIE 
 #define SERIAL_BAUD_RATE 115200
+#ifndef LOG_TECHNICAL_SUMMARY
+#define LOG_TECHNICAL_SUMMARY 1
+#endif
 
 // Un seul transport actif. Surcharge possible a la compilation avec -D.
 #define DJUA_PROFILE_SMS_PRODUCTION 1
@@ -24,7 +27,7 @@
 #define D2_ELECTRICAL_MAX_AGE_MS 20000UL
 #define D2_ENERGY_MAX_GAP_MS 20000UL
 #ifndef D2_PERIOD_SECONDS
-#define D2_PERIOD_SECONDS 30UL
+#define D2_PERIOD_SECONDS 600UL
 #endif
 static_assert(D2_PERIOD_SECONDS >= 10UL && D2_PERIOD_SECONDS <= 86400UL,
               "La periode D2 doit rester entre 10 et 86400 secondes");
@@ -57,12 +60,20 @@ static_assert(GSM_COMMAND_TIMEOUT_MS > 0 && GSM_SUBMIT_TIMEOUT_MS > 0 &&
               GSM_RETRY_INTERVAL_MS > 0 && SMS_RETRY_MAX_MS >= GSM_RETRY_INTERVAL_MS,
               "Les temporisations GSM/SMS doivent etre positives et coherentes");
 // Active seulement pendant un provisionnement local supervise par USB.
+// Sans effet durable si secrets.h fournit une cle : le demarrage suivant resynchronise.
 #ifndef D2_PROVISIONING_ENABLED
 #define D2_PROVISIONING_ENABLED 0
 #endif
-// Valeurs par defaut injectees une seule fois en NVS si le boitier est vierge (D2_UNPROVISIONED).
+// Identite de reference : a chaque demarrage, si la NVS differe (id, cle ou destinataire),
+// elle est effacee puis reecrite avec ces valeurs ; la sequence est conservee, la file perdue.
+// La cle HMAC vit dans secrets.h (non versionne) : copier secrets.example.h en secrets.h.
+#if __has_include("secrets.h")
+#include "secrets.h"
+#endif
 #ifndef D2_DEFAULT_HMAC_KEY_HEX
-#define D2_DEFAULT_HMAC_KEY_HEX "ebe401b50ae09171a9fbc37231f79224efa195926ab90dc6dcc5e93a44f21f27"
+// Sans cle compilee, le boitier garde la cle deja en NVS (ou reste non provisionne).
+#warning "secrets.h absent : aucune cle HMAC compilee"
+#define D2_DEFAULT_HMAC_KEY_HEX ""
 #endif
 #ifndef D2_DEFAULT_RECEIVER
 #define D2_DEFAULT_RECEIVER "+243852869410"
@@ -70,16 +81,19 @@ static_assert(GSM_COMMAND_TIMEOUT_MS > 0 && GSM_SUBMIT_TIMEOUT_MS > 0 &&
 
 // Convention D2 : positif = charge, negatif = decharge. A verifier au banc.
 #ifndef BATTERY_CURRENT_POLARITY
-#define BATTERY_CURRENT_POLARITY 1
+#define BATTERY_CURRENT_POLARITY -1
 #endif
 static_assert(BATTERY_CURRENT_POLARITY == 1 || BATTERY_CURRENT_POLARITY == -1,
               "La polarite batterie doit etre 1 ou -1");
+#ifndef BATTERY_IDLE_CURRENT_A
+#define BATTERY_IDLE_CURRENT_A 0.1
+#endif
 
 // Batterie nominale 12 V : limites de validite, independantes du pilote INA228.
-#define BATTERY_MIN_VALID_V 9.0F
-#define BATTERY_MAX_VALID_V 16.5F
+#define BATTERY_MIN_VALID_V 18.0F
+#define BATTERY_MAX_VALID_V 32.5F
 #ifndef SOLAR_CURRENT_POLARITY
-#define SOLAR_CURRENT_POLARITY 1
+#define SOLAR_CURRENT_POLARITY -1
 #endif
 
 // GPS NEO-8M sur UART2, independant du modem.
@@ -234,6 +248,54 @@ static_assert(BATTERY_MAX_CURRENT_A <= 30 && SOLAR_MAX_CURRENT_A <= 30 && TV_MAX
 // Production : ne pas presenter l'heure de compilation comme une heure fiable.
 #define RTC_AUTO_INITIALIZE_IF_INVALID (DJUA_COMM_PROFILE != DJUA_PROFILE_SMS_PRODUCTION)
 #endif
+#ifndef RTC_SYNC_ENABLED
+#define RTC_SYNC_ENABLED 1
+#endif
+#ifndef RTC_SYNC_FROM_GPS
+#define RTC_SYNC_FROM_GPS 1
+#endif
+#ifndef RTC_SYNC_FROM_GSM
+#define RTC_SYNC_FROM_GSM 1
+#endif
+#ifndef RTC_MIN_PLAUSIBLE_YEAR
+#define RTC_MIN_PLAUSIBLE_YEAR 2026
+#endif
+#ifndef RTC_SYNC_MAX_DRIFT_S
+#define RTC_SYNC_MAX_DRIFT_S 5UL
+#endif
+#ifndef RTC_SYNC_RESYNC_INTERVAL_MS
+#define RTC_SYNC_RESYNC_INTERVAL_MS (6UL * 60UL * 60UL * 1000UL)
+#endif
+#ifndef RTC_SYNC_RETRY_INTERVAL_MS
+#define RTC_SYNC_RETRY_INTERVAL_MS 60000UL
+#endif
+#ifndef RTC_SYNC_GSM_TIMEOUT_MS
+#define RTC_SYNC_GSM_TIMEOUT_MS 5000UL
+#endif
+#ifndef RTC_SYNC_GPS_MIN_SATELLITES
+#define RTC_SYNC_GPS_MIN_SATELLITES 4U
+#endif
+#ifndef RTC_SYNC_GPS_MAX_TIME_AGE_MS
+#define RTC_SYNC_GPS_MAX_TIME_AGE_MS 1500UL
+#endif
+#ifndef RTC_SYNC_MAX_GSM_JUMP_S
+#define RTC_SYNC_MAX_GSM_JUMP_S 31536000UL
+#endif
+#ifndef RTC_REQUIRE_SYNC_MARKER
+#define RTC_REQUIRE_SYNC_MARKER 0
+#endif
+static_assert(RTC_MIN_PLAUSIBLE_YEAR >= 2024 && RTC_MIN_PLAUSIBLE_YEAR <= 2099,
+              "L'annee minimale RTC doit etre comprise entre 2024 et 2099");
+static_assert(RTC_SYNC_MAX_DRIFT_S > 0 && RTC_SYNC_RESYNC_INTERVAL_MS > 0 &&
+              RTC_SYNC_RETRY_INTERVAL_MS > 0 && RTC_SYNC_GSM_TIMEOUT_MS > 0 &&
+              RTC_SYNC_GPS_MIN_SATELLITES > 0 && RTC_SYNC_GPS_MAX_TIME_AGE_MS > 0 &&
+              RTC_SYNC_MAX_GSM_JUMP_S > 0,
+              "Les seuils et temporisations de synchronisation RTC doivent etre positifs");
+static_assert((RTC_SYNC_ENABLED == 0 || RTC_SYNC_ENABLED == 1) &&
+              (RTC_SYNC_FROM_GPS == 0 || RTC_SYNC_FROM_GPS == 1) &&
+              (RTC_SYNC_FROM_GSM == 0 || RTC_SYNC_FROM_GSM == 1) &&
+              (RTC_REQUIRE_SYNC_MARKER == 0 || RTC_REQUIRE_SYNC_MARKER == 1),
+              "Les options de synchronisation RTC doivent valoir 0 ou 1");
 
 // Wi-Fi
 #define WIFI_SSID "ODC_LOCAL"
@@ -261,10 +323,15 @@ static_assert(BATTERY_MAX_CURRENT_A <= 30 && SOLAR_MAX_CURRENT_A <= 30 && TV_MAX
 #define SYSTEM_BOOT_BLINK_MS 200UL
 #define SYSTEM_HEARTBEAT_PERIOD_MS 2000UL
 #define SYSTEM_HEARTBEAT_ON_MS 100UL
-#define COMM_SLOW_BLINK_MS 500UL
+// LED COMM : lente (1 s allumee / 1 s eteinte) = recherche reseau.
+#define COMM_SLOW_BLINK_MS 1000UL
 #define COMM_FAST_BLINK_MS 150UL
 #define ALERT_WARNING_BLINK_MS 500UL
 #define ALERT_CRITICAL_BLINK_MS 150UL
+// LED d'alerte par rafales : clignote ALERT_BURST_ON_MS des le changement d'etat,
+// puis reste eteinte et reprend toutes les ALERT_BURST_PERIOD_MS tant que l'alerte dure.
+#define ALERT_BURST_ON_MS 10000UL
+#define ALERT_BURST_PERIOD_MS 300000UL
 
 // Surcharges possibles pour le sketch materiel et les compilations de test.
 #ifndef BUZZER_ENABLED
@@ -291,6 +358,87 @@ static_assert(BATTERY_MAX_CURRENT_A <= 30 && SOLAR_MAX_CURRENT_A <= 30 && TV_MAX
 #define MQTT_WARNING_GRACE_MS 30000UL
 #define HTTP_SUCCESS_VALID_MS (3UL * TELEMETRY_INTERVAL_MS)
 #define WIFI_CONNECT_TIMEOUT_MS 15000UL
+
+// Surveillance des composants : trame SMS D2C (docs/SMS_D2C.md).
+#ifndef COMPONENT_MONITOR_ENABLED
+#define COMPONENT_MONITOR_ENABLED 1
+#endif
+#ifndef COMPONENT_LOST_CYCLES
+#define COMPONENT_LOST_CYCLES SENSOR_WARNING_FAILURE_COUNT
+#endif
+#ifndef COMPONENT_FOUND_CYCLES
+#define COMPONENT_FOUND_CYCLES 3U
+#endif
+// Delai minimal entre deux D2C annoncant un meme composant.
+#ifndef COMPONENT_MIN_INTERVAL_MS
+#define COMPONENT_MIN_INTERVAL_MS 300000UL
+#endif
+// Sortie onduleur consideree coupee sous cette tension AC valide.
+#ifndef AC_LOST_VOLTAGE_V
+#define AC_LOST_VOLTAGE_V 50.0
+#endif
+// GPS et GSM : perte declaree au temps, pas aux cycles (demarrage a froid,
+// backoff modem de 15 s apres une erreur AT).
+#ifndef GPS_LOST_AFTER_MS
+#define GPS_LOST_AFTER_MS 120000UL
+#endif
+#ifndef GSM_LOST_AFTER_MS
+#define GSM_LOST_AFTER_MS 120000UL
+#endif
+#ifndef GSM_SIGNAL_QUERY_INTERVAL_MS
+#define GSM_SIGNAL_QUERY_INTERVAL_MS 60000UL
+#endif
+#ifndef GSM_SIGNAL_MAX_AGE_MS
+#define GSM_SIGNAL_MAX_AGE_MS 300000UL
+#endif
+// Panneau solaire juge sur la tension PV (0 = ancien comportement : seul un
+// capteur muet rend le solaire absent). Hypothese a valider au banc : sans
+// panneau, le PowerPlay ne renvoie pas de tension sur l'entree PV.
+#ifndef SOLAR_VOLTAGE_RULE_ENABLED
+#define SOLAR_VOLTAGE_RULE_ENABLED 1
+#endif
+#ifndef SOLAR_PRESENT_V
+#define SOLAR_PRESENT_V 2.0F
+#endif
+#ifndef SOLAR_DROP_FROM_V
+#define SOLAR_DROP_FROM_V 15.0F
+#endif
+#ifndef SOLAR_DAY_ABSENT_MS
+#define SOLAR_DAY_ABSENT_MS 120000UL
+#endif
+#ifndef SOLAR_DARK_MAX_MS
+#define SOLAR_DARK_MAX_MS 57600000UL
+#endif
+// Plage horaire locale (RTC, GMT+1) ou un panneau branche donne forcement du courant.
+#ifndef SOLAR_DAY_START_HOUR
+#define SOLAR_DAY_START_HOUR 8
+#endif
+#ifndef SOLAR_DAY_END_HOUR
+#define SOLAR_DAY_END_HOUR 16
+#endif
+static_assert(SOLAR_VOLTAGE_RULE_ENABLED == 0 || SOLAR_VOLTAGE_RULE_ENABLED == 1,
+              "SOLAR_VOLTAGE_RULE_ENABLED doit valoir 0 ou 1");
+static_assert(SOLAR_PRESENT_V > 0 && SOLAR_DROP_FROM_V > SOLAR_PRESENT_V &&
+              SOLAR_DROP_FROM_V < SOLAR_MAX_BUS_V, "Seuils de tension solaire incoherents");
+static_assert(SOLAR_DAY_ABSENT_MS >= ELECTRICAL_SAMPLE_INTERVAL_MS &&
+              SOLAR_DARK_MAX_MS >= 13UL * 3600000UL && SOLAR_DARK_MAX_MS <= 86400000UL,
+              "SOLAR_DARK_MAX_MS doit depasser une nuit (13 h) et rester sous 24 h");
+static_assert(SOLAR_DAY_START_HOUR >= 0 && SOLAR_DAY_START_HOUR < SOLAR_DAY_END_HOUR &&
+              SOLAR_DAY_END_HOUR <= 24, "Plage horaire solaire invalide");
+static_assert(COMPONENT_MONITOR_ENABLED == 0 || COMPONENT_MONITOR_ENABLED == 1,
+              "COMPONENT_MONITOR_ENABLED doit valoir 0 ou 1");
+static_assert(COMPONENT_LOST_CYCLES >= 1 && COMPONENT_LOST_CYCLES <= 100 &&
+              COMPONENT_FOUND_CYCLES >= 1 && COMPONENT_FOUND_CYCLES <= 100,
+              "Anti-rebond composants : 1 a 100 cycles");
+static_assert(COMPONENT_MIN_INTERVAL_MS >= 10000UL && COMPONENT_MIN_INTERVAL_MS <= 86400000UL,
+              "COMPONENT_MIN_INTERVAL_MS : 10 s a 24 h");
+static_assert(AC_LOST_VOLTAGE_V > 0 && AC_LOST_VOLTAGE_V < 260, "AC_LOST_VOLTAGE_V hors plage PZEM");
+static_assert(GPS_LOST_AFTER_MS >= ELECTRICAL_SAMPLE_INTERVAL_MS &&
+              GSM_LOST_AFTER_MS >= ELECTRICAL_SAMPLE_INTERVAL_MS,
+              "Delais de perte GPS/GSM inferieurs a un cycle de mesure");
+static_assert(GSM_SIGNAL_QUERY_INTERVAL_MS >= 10000UL &&
+              GSM_SIGNAL_MAX_AGE_MS >= GSM_SIGNAL_QUERY_INTERVAL_MS,
+              "Cadence AT+CSQ incoherente");
 
 // Aucun seuil metier batterie n'est suppose. Pour activer, definir les deux
 // tensions selon la technologie et les exigences de la batterie installee.

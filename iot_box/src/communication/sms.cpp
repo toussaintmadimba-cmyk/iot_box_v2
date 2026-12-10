@@ -92,12 +92,15 @@ private:
 NvsStore store;
 UartIo io;
 djua::D2Journal journal(store, espHmac);
-djua::GsmEngine modem(io, GSM_COMMAND_TIMEOUT_MS, GSM_SUBMIT_TIMEOUT_MS, GSM_RETRY_INTERVAL_MS);
+djua::GsmEngine modem(io, GSM_COMMAND_TIMEOUT_MS, GSM_SUBMIT_TIMEOUT_MS,
+                      GSM_RETRY_INTERVAL_MS, RTC_SYNC_GSM_TIMEOUT_MS, GSM_SIGNAL_QUERY_INTERVAL_MS);
 djua::SmsScheduler scheduler(journal, modem, GSM_RETRY_INTERVAL_MS, SMS_RETRY_MAX_MS);
 bool healthy = false, queueFault = false;
 djua::GsmStartup startup(GSM_POWER_STABILIZE_MS, GSM_PWRKEY_PULSE_MS, GSM_BOOT_WAIT_MS);
 bool modemStarted = false;
+bool networkClockSetupRequested = false;
 uint32_t lastSubmit = 0;
+bool hasLastSubmit = false;
 djua::D2State lastState = djua::D2State::Unprovisioned;
 djua::GsmFault lastModemFault = djua::GsmFault::None;
 
@@ -237,6 +240,7 @@ void initSMS() {
 #endif
     modem.begin(false, millis());
     startup.begin(GSM_PWRKEY_PIN >= 0, millis()); modemStarted = false;
+    networkClockSetupRequested = false;
     lastState = journal.state();
 #if D2_PROVISIONING_ENABLED
     Serial.println("[D2] Console USB de provisionnement active ; ne jamais publier les cles");
@@ -277,6 +281,15 @@ void updateSMS() {
     static bool wasReady = false;
     static int lastActive = -1;
     scheduler.update(now);
+    if (modem.ready() && !networkClockSetupRequested) {
+        // CLTS active le NITZ, qui depend de l'operateur et peut etre absent.
+        if (modem.requestNetworkTimeSync(now)) {
+            networkClockSetupRequested = true;
+            Serial.println("[RTC-SYNC] Activation CLTS demandee (NITZ selon operateur, parfois absent).");
+        }
+    }
+    modem.serviceClockRequest(now, journal.count() == 0 && scheduler.activeIndex() < 0);
+    modem.serviceSignalQuery(now, journal.count() == 0 && scheduler.activeIndex() < 0);
     if (modem.ready() != wasReady) {
         wasReady = modem.ready();
         if (wasReady) {
@@ -320,6 +333,8 @@ void updateSMS() {
         case djua::GsmState::Ready: return "PRET";
         case djua::GsmState::Prompt: return "ATTENTE_PROMPT";
         case djua::GsmState::Submitting: return "ENVOI_CMGS";
+        case djua::GsmState::ClockQuery: return "LECTURE_HORLOGE";
+        case djua::GsmState::SignalQuery: return "LECTURE_SIGNAL";
         }
         return "INCONNU";
     };
@@ -338,7 +353,10 @@ void updateSMS() {
     const auto result = scheduler.takeResult();
     if (result != djua::GsmResult::None) {
         healthy = result == djua::GsmResult::AcceptedByModem;
-        if (healthy) lastSubmit = millis();
+        if (healthy) {
+            lastSubmit = millis();
+            hasLastSubmit = true;
+        }
         recordSMSTelemetryStatus(healthy);
         Serial.println(healthy ? "[SMS] Accepte par modem/operateur ; reception gateway/backend NON CONFIRMEE"
                                : "[SMS] Echec ou resultat incertain ; meme SMS conserve pour retry");
@@ -356,23 +374,55 @@ bool enqueueSMSV3(djua::TelemetryV3 frame) {
         djua::d2ErrorName(error), static_cast<unsigned>(journal.count()));
     return !queueFault;
 }
+bool enqueueSMSComponents(djua::D2CFrame frame) {
+    djua::D2Error error;
+    const auto result = journal.enqueueD2C(frame, error);
+    if (result != djua::EnqueueResult::Stored) {
+        // File pleine : refus explicite, aucun SMS existant n'est ecrase.
+        Serial.printf("[D2C] MESSAGE NON CREE | resultat=%u | %s | %s | file=%u\n",
+            static_cast<unsigned>(result), djua::d2StateName(journal.state()), djua::d2ErrorName(error),
+            static_cast<unsigned>(journal.count()));
+        return false;
+    }
+    Serial.printf("[D2C] durablement enregistre | chg=%02X | etat=%02X | file=%u\n",
+        frame.changed, frame.state, static_cast<unsigned>(journal.count()));
+    return true;
+}
+uint8_t smsSignalQuality() { return modem.signalQuality(millis(), GSM_SIGNAL_MAX_AGE_MS); }
 bool isSMSNetworkRegistered() { return modem.registered(); }
 bool isSMSConnecting() { return io.open && (!modemStarted || !modem.ready()); }
 bool isSMSHardwareConfigured() { return io.open; }
 bool isSMSHealthy() { return healthy && millis() - lastSubmit < 3UL * D2_PERIOD_SECONDS * 1000UL; }
 bool isSMSFaulted() { return queueFault || (journal.state() != djua::D2State::Ready); }
 bool hasPendingSMS() { return journal.count() > 0; }
+bool isSMSSending() { return scheduler.activeIndex() >= 0; }
 djua::D2State smsProvisioningState() { return journal.state(); }
+bool requestGsmTime(uint32_t now) {
+    return modem.ready() && !modem.busy() && journal.count() == 0 &&
+        scheduler.activeIndex() < 0 && modem.requestClock(now);
+}
+bool getGsmTimeIfAvailable(djua::ModemTime& out) { return modem.takeClock(out); }
+bool getLastTransmissionAgeMs(uint32_t& ageMs) {
+    if (!hasLastSubmit) return false;
+    ageMs = millis() - lastSubmit;
+    return true;
+}
 #else
 void initSMS() {}
 void updateSMS() {}
 bool enqueueSMS(djua::D2Frame) { return false; }
 bool enqueueSMSV3(djua::TelemetryV3) { return false; }
+bool enqueueSMSComponents(djua::D2CFrame) { return false; }
+uint8_t smsSignalQuality() { return djua::D2C_CSQ_UNKNOWN; }
 bool isSMSNetworkRegistered() { return false; }
 bool isSMSConnecting() { return false; }
 bool isSMSHardwareConfigured() { return false; }
 bool isSMSHealthy() { return false; }
 bool isSMSFaulted() { return false; }
 bool hasPendingSMS() { return false; }
+bool isSMSSending() { return false; }
 djua::D2State smsProvisioningState() { return djua::D2State::Unprovisioned; }
+bool requestGsmTime(uint32_t) { return false; }
+bool getGsmTimeIfAvailable(djua::ModemTime&) { return false; }
+bool getLastTransmissionAgeMs(uint32_t& ageMs) { ageMs = 0; return false; }
 #endif

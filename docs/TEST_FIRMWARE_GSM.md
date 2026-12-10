@@ -42,3 +42,33 @@ la partie 1 transporte DC1/DC2/DC3/TV.
 
 L'acceptation par le modem ne prouve pas la livraison. L'alimentation,
 l'opérateur et l'assemblage au récepteur restent à vérifier physiquement.
+
+## Synchronisation de l'horloge RTC
+
+Le firmware suit cet ordre : heure UTC récente du NEO-8M avec au moins
+`RTC_SYNC_GPS_MIN_SATELLITES`, puis heure locale du SIM800C lue par
+`AT+CCLK?` si le GPS ne fournit pas d'heure exploitable. Le parseur convertit
+le décalage `±zz` du modem en quarts d'heure, puis calcule l'UTC avant de
+l'envoyer au pilote DS1302. Le pilote convertit ensuite l'UTC vers l'heure
+locale fixe configurée par `RTC_GMT_OFFSET_MINUTES`.
+
+`AT+CLTS=1` est demandé une seule fois au démarrage du modem pour activer la
+réception NITZ. Cette commande n'est pas sauvegardée (`AT&W` n'est pas envoyé)
+et ne redémarre pas le modem. Le NITZ dépend du réseau et peut ne pas être
+fourni par l'opérateur. Une réponse `ERROR` ou un timeout de lecture d'heure ne
+place pas le moteur SMS en défaut ; les demandes ne partent que moteur prêt,
+sans envoi SMS en cours et avec une file SMS vide.
+
+En production, `RTC_AUTO_INITIALIZE_IF_INVALID` reste à 0. Les dates antérieures
+à `RTC_MIN_PLAUSIBLE_YEAR` sont écartées. Une différence d'au plus
+`RTC_SYNC_MAX_DRIFT_S` ne déclenche pas d'écriture ; une RTC valide ne peut pas
+être déplacée par le GSM de plus de `RTC_SYNC_MAX_GSM_JUMP_S`. Le GPS reste
+autorisé à corriger ce grand décalage. Une incohérence supérieure à 60 secondes
+entre deux sources observées ensemble annule l'écriture.
+
+Les temporisations et seuils sont définis dans `iot_box/src/config.h`.
+Les tests host s'exécutent avec `python tests/rtc_sync/run_tests.py` ; les
+compilations des profils se vérifient avec
+`tests/sms/compile_profiles.ps1`. Ces vérifications ne remplacent pas un essai
+sur banc pour confirmer le NITZ, le câblage UART et la conservation de l'heure
+par la pile DS1302.

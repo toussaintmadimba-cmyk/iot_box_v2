@@ -51,6 +51,11 @@ void D2Journal::begin() {
             TelemetryV3 v3;
             decoded = decodeD3(item.text, identity_.key, true, hmac_, v3);
             strcpy(frame.device, v3.device); frame.sequence = v3.sequence;
+        } else if (!strncmp(item.text, "D2C,", 4)) {
+            D2CFrame change;
+            decoded = decodeD2C(item.text, identity_.key, true, hmac_, change);
+            strcpy(frame.device, change.device); frame.sequence = change.sequence;
+            frame.event = true; // D2C est toujours urgent
         } else decoded = decodeD2(item.text, identity_.key, true, hmac_, frame);
         if (decoded != D2Error::Ok ||
             strcmp(frame.device, identity_.device) || frame.sequence != item.sequence ||
@@ -127,6 +132,18 @@ EnqueueResult D2Journal::enqueue(D2Frame frame, D2Error& codecError) {
     D2QueuedSms item{}; item.sequence = frame.sequence; item.urgent = frame.event;
     codecError = frame.event ? encodeD2(frame, identity_.key, true, hmac_, item.text)
                             : encodeD2T2(frame, identity_.key, true, hmac_, item.text);
+    if (codecError != D2Error::Ok) return EnqueueResult::CodecError;
+    D2Queue candidate = queue_; candidate.items[candidate.count++] = item;
+    return saveQueue(candidate) ? EnqueueResult::Stored : EnqueueResult::StorageError;
+}
+EnqueueResult D2Journal::enqueueD2C(D2CFrame frame, D2Error& codecError) {
+    codecError = D2Error::Ok;
+    if (state_ != D2State::Ready) return EnqueueResult::NotReady;
+    if (queue_.count >= D2_QUEUE_CAPACITY) return EnqueueResult::Full;
+    strcpy(frame.device, identity_.device);
+    if (!nextSequence(frame.sequence)) return EnqueueResult::NotReady;
+    D2QueuedSms item{}; item.sequence = frame.sequence; item.urgent = true;
+    codecError = encodeD2C(frame, identity_.key, true, hmac_, item.text);
     if (codecError != D2Error::Ok) return EnqueueResult::CodecError;
     D2Queue candidate = queue_; candidate.items[candidate.count++] = item;
     return saveQueue(candidate) ? EnqueueResult::Stored : EnqueueResult::StorageError;

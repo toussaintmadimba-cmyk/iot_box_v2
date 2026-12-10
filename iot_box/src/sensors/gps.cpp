@@ -4,6 +4,7 @@
 
 #include "../pins.h"
 #include "../config.h"
+#include "rtc_sync_logic.h"
 
 // =====================================================
 // NEO-8M : NMEA/TinyGPSPlus, independent of modem and its GNSS.
@@ -197,4 +198,37 @@ bool hasGPSFix()
         gps.location.isValid(),
         gps.location.age()
     );
+}
+
+GpsUtcTime readGPSUtcTime()
+{
+    GpsUtcTime result{};
+    if (!gps.date.isValid() || !gps.time.isValid() || !gps.satellites.isValid()) return result;
+
+    const uint32_t ageMs = static_cast<uint32_t>(gps.time.age());
+    if (ageMs > RTC_SYNC_GPS_MAX_TIME_AGE_MS ||
+        gps.satellites.value() < RTC_SYNC_GPS_MIN_SATELLITES) return result;
+
+    RtcCalendarTime utc{
+        static_cast<uint16_t>(gps.date.year()),
+        static_cast<uint8_t>(gps.date.month()),
+        static_cast<uint8_t>(gps.date.day()),
+        static_cast<uint8_t>(gps.time.hour()),
+        static_cast<uint8_t>(gps.time.minute()),
+        static_cast<uint8_t>(gps.time.second())
+    };
+    int64_t epoch = 0;
+    if (!rtcCalendarToEpoch(utc, 0, epoch)) return result;
+
+    // Les champs TinyGPSPlus sont a la seconde : arrondir l'age compense
+    // l'ecoulement entre la trame NMEA et cette lecture sans inventer de ms.
+    epoch += static_cast<int64_t>((ageMs + 500UL) / 1000UL);
+    if (!rtcEpochIsPlausible(epoch, RTC_MIN_PLAUSIBLE_YEAR) ||
+        !rtcEpochToCalendar(epoch, 0, utc)) return result;
+
+    result.year = utc.year; result.month = utc.month; result.day = utc.day;
+    result.hour = utc.hour; result.minute = utc.minute; result.second = utc.second;
+    result.ageMs = ageMs;
+    result.valid = true;
+    return result;
 }

@@ -30,6 +30,33 @@ struct ComponentReport {
     uint32_t faults = 0;
 };
 
+// Presence du panneau deduite de la tension PV : branche, il donne plusieurs
+// volts des qu'il fait jour, meme couvert ; debranche ou la nuit, environ 0 V.
+struct SolarPresenceConfig {
+    float presentV = 2.0F;       // au-dessus : panneau present
+    float dropFromV = 15.0F;     // chute brutale depuis cette tension = debranchement
+    uint32_t dayAbsentMs = 120000;      // sombre en pleine journee pendant ce delai
+    uint32_t darkMaxMs = 57600000;      // sombre plus longtemps qu'une nuit (16 h)
+};
+// Nature de l'heure locale fournie par l'appelant (RTC).
+enum class SolarDaylight : uint8_t { Unknown, Night, Day };
+
+class SolarPresence {
+public:
+    explicit SolarPresence(const SolarPresenceConfig& config) : config_(config) {}
+    // Un appel par cycle avec une mesure valide ; retourne l'observation
+    // « panneau present » a donner a ComponentMonitor (qui ajoute l'anti-rebond).
+    bool observe(float voltage, SolarDaylight daylight, uint32_t now);
+    // Mesure invalide : on garde l'observation precedente et on oublie la
+    // derniere tension, pour ne pas prendre un trou de mesure pour une chute.
+    bool skip() { previousKnown_ = false; return present_; }
+private:
+    SolarPresenceConfig config_;
+    bool present_ = true, dark_ = false, abrupt_ = false, dayDark_ = false, previousKnown_ = false;
+    float previousV_ = 0;
+    uint32_t darkSince_ = 0, dayDarkSince_ = 0;
+};
+
 class ComponentMonitor {
 public:
     explicit ComponentMonitor(const ComponentMonitorConfig& config) : config_(config) {}

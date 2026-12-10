@@ -55,3 +55,21 @@ compréhension de l'utilisateur.
 - Nouveaux : anti-rebond, machine à états pure testée en host, vecteur croisé
   firmware → passerelle, priorité des événements dans l'outbox HTTP.
 - À vérifier par checkpoint : pourquoi le D2C « GSM perdu » arrive après le retour du réseau.
+
+## Session du 2026-12-09 (suite) — intégrité du kit Sun King PowerPlay
+
+- Nouveaux : observabilité (une mesure doit différer toujours entre deux cas pour les
+  distinguer), signature physique (vitesse de chute de la tension PV), répartition
+  firmware / serveur selon qui possède le contexte.
+- Décisions prises par l'utilisateur : DC1/DC2/DC3/TV exclus de la détection ; kits en
+  mode UPS ; panneaux en parallèle ; box alimentée par sa propre batterie.
+- Questions bien posées par l'utilisateur : « pourquoi sol=0 alors que rien n'est branché ? »,
+  « pas moyen de quelque chose de plus instantané ? » → a conduit à la règle chute brutale.
+- À vérifier par checkpoint : pourquoi un appareil débranché d'une sortie est indétectable
+  alors qu'un panneau débranché l'est (de jour).
+- À revoir : `[ALERT]` (alerte locale LED/buzzer) et D2C (SMS serveur) partent des mêmes
+  mesures mais n'ont ni le même destinataire ni le même anti-rebond.
+- Décision utilisateur : l'alerte locale solaire suit la règle D2C ; le buzzer ne bipe qu'au
+  changement d'état (pas en continu). LED bleue : fixe = réseau, 1 s = recherche, rapide = envoi.
+- Nouveau : source unique de vérité — `solarPanelConnected()` décide une fois, l'alerte et le
+  D2C consomment la même valeur.

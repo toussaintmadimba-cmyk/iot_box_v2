@@ -6,6 +6,26 @@ constexpr uint8_t FAULT_DISABLED = 1; // MeasureFault::Disabled
 uint8_t bump(uint8_t counter) { return counter < 255 ? counter + 1 : counter; }
 }
 
+bool SolarPresence::observe(float voltage, SolarDaylight daylight, uint32_t now) {
+    if (voltage >= config_.presentV) {
+        dark_ = abrupt_ = dayDark_ = false;
+        present_ = true;
+    } else {
+        if (!dark_) {
+            // Un coucher de soleil fait baisser la tension en dizaines de minutes,
+            // un debranchement d'un cycle a l'autre.
+            dark_ = true; darkSince_ = now;
+            abrupt_ = previousKnown_ && previousV_ >= config_.dropFromV;
+        }
+        if (daylight != SolarDaylight::Day) dayDark_ = false;
+        else if (!dayDark_) { dayDark_ = true; dayDarkSince_ = now; }
+        present_ = !(abrupt_ || (dayDark_ && now - dayDarkSince_ >= config_.dayAbsentMs) ||
+                     now - darkSince_ >= config_.darkMaxMs);
+    }
+    previousV_ = voltage; previousKnown_ = true;
+    return present_;
+}
+
 ComponentReport ComponentMonitor::update(const ComponentSample& sample, uint32_t now) {
     ComponentReport report;
     for (unsigned i = 0; i < COMPONENT_COUNT; ++i) {

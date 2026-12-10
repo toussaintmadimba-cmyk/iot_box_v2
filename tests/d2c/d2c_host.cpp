@@ -260,6 +260,55 @@ static void monitorTests() {
     std::cout << "PASS moniteur : demarrage, anti-rebond, delai minimal, oscillation, solaire de nuit, GPS, GSM, file refusee, wrap\n";
 }
 
+static void solarTests() {
+    using L = SolarDaylight;
+    const uint32_t cycle = 10000, hour = 3600000;
+    {   // Nuit normale de 12 h, panneau branche : jamais absent.
+        SolarPresence solar{SolarPresenceConfig{}}; uint32_t t = 0;
+        for (float v = 40; v > 0.1F; v -= 0.25F) assert(solar.observe(v, L::Night, t += cycle)); // crepuscule ~27 min
+        while (t < 12 * hour) assert(solar.observe(0.0F, L::Night, t += cycle));
+        assert(solar.observe(5.0F, L::Day, t += cycle));
+    }
+    {   // Debranche en plein soleil : chute brutale, absent au cycle suivant.
+        SolarPresence solar{SolarPresenceConfig{}}; uint32_t t = 0;
+        assert(solar.observe(38.0F, L::Day, t += cycle));
+        assert(!solar.observe(0.1F, L::Day, t += cycle));
+        assert(!solar.observe(0.1F, L::Unknown, t += cycle)); // meme sans horloge
+        assert(solar.observe(37.0F, L::Day, t += cycle));     // rebranche
+    }
+    {   // Debranche la nuit : decouvert le matin, 2 min apres 8 h.
+        SolarPresence solar{SolarPresenceConfig{}}; uint32_t t = 0;
+        for (int i = 0; i < 100; ++i) assert(solar.observe(0.0F, L::Night, t += cycle));
+        for (int i = 0; i < 12; ++i) assert(solar.observe(0.0F, L::Day, t += cycle)); // 0 a 110 s
+        assert(!solar.observe(0.0F, L::Day, t += cycle));
+    }
+    {   // Horloge invalide : secours apres 16 h sans tension.
+        SolarPresence solar{SolarPresenceConfig{}}; uint32_t t = 0;
+        assert(solar.observe(0.0F, L::Unknown, t));
+        while (t + cycle < 16 * hour) assert(solar.observe(0.0F, L::Unknown, t += cycle));
+        assert(!solar.observe(0.0F, L::Unknown, t += cycle));
+    }
+    {   // Mesure invalide entre deux : pas prise pour une chute brutale.
+        SolarPresence solar{SolarPresenceConfig{}}; uint32_t t = 0;
+        assert(solar.observe(38.0F, L::Night, t += cycle));
+        assert(solar.skip());
+        assert(solar.observe(0.0F, L::Night, t += cycle));
+    }
+    {   // Chaine complete : panneau debranche a midi -> D2C solaire en 30 s, faute 0.
+        ComponentMonitor monitor(monitorConfig()); SolarPresence solar{SolarPresenceConfig{}};
+        ComponentSample sample = allPresent(); uint32_t t = 0;
+        sample.present[1] = solar.observe(38.0F, L::Day, t); step(monitor, sample, t);
+        sample.present[1] = solar.observe(0.0F, L::Day, t += cycle);
+        assert(!step(monitor, sample, t).emit);
+        sample.present[1] = solar.observe(0.0F, L::Day, t += cycle);
+        assert(!step(monitor, sample, t).emit);
+        sample.present[1] = solar.observe(0.0F, L::Day, t += cycle);
+        const ComponentReport r = step(monitor, sample, t);
+        assert(r.emit && r.changed == d2cBit(D2CComponent::Solar) && d2cFault(r.faults, 1) == 0 && t == 3 * cycle);
+    }
+    std::cout << "PASS solaire : nuit 12 h, chute brutale, debranche la nuit, secours 16 h, trou de mesure, chaine D2C\n";
+}
+
 static int encodeCommand(char** argv) {
     D2CFrame frame; strcpy(frame.device, argv[2]);
     frame.sequence = strtoul(argv[3], nullptr, 10);
@@ -289,7 +338,7 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 32; ++i) testKey[i] = static_cast<uint8_t>(i);
     if (argc == 12 && !strcmp(argv[1], "encode")) return encodeCommand(argv);
     if (argc == 4 && !strcmp(argv[1], "decode")) return decodeCommand(argv);
-    codecTests(); storeTests(); signalTests(); monitorTests();
-    std::cout << "4 groupes C++ D2C PASS\n";
+    codecTests(); storeTests(); signalTests(); monitorTests(); solarTests();
+    std::cout << "5 groupes C++ D2C PASS\n";
     return 0;
 }

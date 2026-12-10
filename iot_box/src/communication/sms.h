@@ -16,6 +16,7 @@ bool isSMSHardwareConfigured();
 bool isSMSHealthy();
 bool isSMSFaulted();
 bool hasPendingSMS();
+bool isSMSSending(); // un AT+CMGS est en cours
 djua::D2State smsProvisioningState();
 bool requestGsmTime(uint32_t now);
 bool getGsmTimeIfAvailable(djua::ModemTime& out);

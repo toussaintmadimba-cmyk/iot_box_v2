@@ -18,6 +18,10 @@
 
 // 1. Configuration et brochage
 #include "src/config.h"
+// Garde : une macro absente vaut 0 dans un #if et desactiverait la fonction sans erreur.
+#if !defined(COMPONENT_MONITOR_ENABLED) || !defined(SOLAR_VOLTAGE_RULE_ENABLED)
+#error "config.h incomplet : reglages D2C/solaire absents (fichier ecrase par une ancienne version ?)"
+#endif
 #include "src/pins.h"
 
 // 2. Pilotes electriques V2 (I2C et Modbus)
@@ -131,6 +135,18 @@ ComponentMonitorConfig componentMonitorConfig() {
     return config;
 }
 ComponentMonitor componentMonitor(componentMonitorConfig());
+#endif
+#if SOLAR_VOLTAGE_RULE_ENABLED
+// Panneau branche ou non : une seule decision, partagee par l'alerte locale et D2C.
+SolarPresenceConfig solarPresenceConfig() {
+    SolarPresenceConfig config;
+    config.presentV = SOLAR_PRESENT_V;
+    config.dropFromV = SOLAR_DROP_FROM_V;
+    config.dayAbsentMs = SOLAR_DAY_ABSENT_MS;
+    config.darkMaxMs = SOLAR_DARK_MAX_MS;
+    return config;
+}
+SolarPresence solarPresence(solarPresenceConfig());
 #endif
 
 // Etats d'acquisition et fenetres d'integration energetique (0:BAT, 1:SOL, 2:DC1, 3:DC2, 4:DC3, 5:TV)
@@ -305,10 +321,24 @@ static void logTechnicalSummary(const djua::ElectricalReading* r,
 #endif
 }
 
+/** Panneau solaire branche ? Capteur muet : non. Sinon la tension PV distingue panneau debranche et nuit. */
+static bool solarPanelConnected(const djua::ElectricalReading& r, const RTCData& clock, uint32_t now) {
+    if (djua::componentSensorMissing(static_cast<uint8_t>(r.fault))) return false;
+#if SOLAR_VOLTAGE_RULE_ENABLED
+    const djua::SolarDaylight daylight = !(clock.valid && clock.running) ? djua::SolarDaylight::Unknown
+        : clock.hour >= SOLAR_DAY_START_HOUR && clock.hour < SOLAR_DAY_END_HOUR
+            ? djua::SolarDaylight::Day : djua::SolarDaylight::Night;
+    return r.valid ? solarPresence.observe(static_cast<float>(r.voltage), daylight, now) : solarPresence.skip();
+#else
+    (void)clock; (void)now;
+    return true;
+#endif
+}
+
 #if DJUA_COMM_PROFILE == DJUA_PROFILE_SMS_PRODUCTION && COMPONENT_MONITOR_ENABLED
 /** Construit l'observation du cycle (sans nouvelle lecture capteur) et met en file un D2C si un composant change. */
 static void monitorComponents(const djua::ElectricalReading* r, const djua::AcReading& ac,
-                              const RTCData& clock, uint32_t now) {
+                              bool solarConnected, const RTCData& clock, uint32_t now) {
     using djua::D2CComponent;
     const auto index = [](D2CComponent component) { return static_cast<unsigned>(component); };
     djua::ComponentSample sample;
@@ -320,8 +350,7 @@ static void monitorComponents(const djua::ElectricalReading* r, const djua::AcRe
 
     const unsigned sol = index(D2CComponent::Solar);
     sample.configured[sol] = V2_SOLAR_CONFIGURED;
-    // Solaire perdu seulement si le capteur est muet : 0 V la nuit est normal.
-    sample.present[sol] = !djua::componentSensorMissing(static_cast<uint8_t>(r[1].fault));
+    sample.present[sol] = solarConnected;
     sample.fault[sol] = static_cast<uint8_t>(r[1].fault);
 
     const unsigned acSlot = index(D2CComponent::Ac);
@@ -400,9 +429,11 @@ static void sampleWindow(uint32_t now) {
 
     const RTCData clock = readRTC();
     logTechnicalSummary(readings, ac, now);
-    recordV2SensorStatus(available, valid, ac.electric.valid, clock.valid, static_cast<float>(readings[0].voltage));
+    const bool solarConnected = solarPanelConnected(readings[1], clock, now);
+    recordV2SensorStatus(available, valid, ac.electric.valid, clock.valid,
+                         static_cast<float>(readings[0].voltage), solarConnected);
 #if DJUA_COMM_PROFILE == DJUA_PROFILE_SMS_PRODUCTION && COMPONENT_MONITOR_ENABLED
-    monitorComponents(readings, ac, clock, now);
+    monitorComponents(readings, ac, solarConnected, clock, now);
 #endif
 
 #if DJUA_COMM_PROFILE == DJUA_PROFILE_SMS_PRODUCTION
@@ -589,9 +620,8 @@ void loop() {
     updateSMS();
     updateSMSDeviceStatus(
         isSMSNetworkRegistered(),
-        isSMSConnecting(),
-        isSMSHealthy(),
-        hasPendingSMS(),
+        isSMSHardwareConfigured(),
+        isSMSSending(),
         isSMSFaulted()
     );
 #else

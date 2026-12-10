@@ -40,7 +40,7 @@ Aucune nouvelle lecture capteur et aucun `delay()` : le moniteur réutilise les 
 | Composant | Observation « présent » |
 | --- | --- |
 | Batterie | `readings[0].valid` (inclut déjà le seuil `BATTERY_MIN_VALID_V`, défaut `RANGE`) |
-| Solaire | capteur non muet : pas `IO`, `TIMEOUT`, `WRONG_DEVICE`, `ADDRESS_CONFLICT` ni `CONFIGURATION`. **0 V la nuit n'est jamais une perte** ; la règle « 0 W à midi » est une règle serveur. |
+| Solaire | capteur non muet (pas `IO`, `TIMEOUT`, `WRONG_DEVICE`, `ADDRESS_CONFLICT` ni `CONFIGURATION`) **et** panneau non débranché selon la tension PV (§2 bis). **0 V la nuit n'est jamais une perte** ; la règle « 0 W à midi » reste une règle serveur. |
 | AC | PZEM valide **et** tension ≥ `AC_LOST_VOLTAGE_V` |
 | Charges DC | au moins une voie configurée DC1/DC2/DC3/TV valide |
 | GPS | position valide (`GPS_MAX_AGE_MS`) |
@@ -57,6 +57,34 @@ Anti-rebond :
 Démarrage : après le premier cycle de mesure, une trame initiale (`FLAGS` bit 1, `CHG` = 0, `STATE` complet). Elle n'ouvre pas le délai minimal : une perte juste après le boot est annoncée sans attendre. GPS et GSM y sont « présents » tant que leur délai de 120 s n'est pas écoulé (non encore déclarés perdus).
 
 Composant non installé (`V2_*_CONFIGURED` = 0, etc.) : bit à 0, défaut 1 (`DISABLED`), jamais annoncé comme changé.
+
+## 2 bis. Panneau solaire débranché (`SolarPresence`)
+
+Physique utilisée : branché, un panneau donne des dizaines de volts dès qu'il fait jour, même couvert (ce sont le courant et la puissance qui baissent avec les nuages, pas la tension). Débranché, ou la nuit : environ 0 V. Câblage supposé : panneaux → PV IN → INA228 → PV OUT → PowerPlay, panneaux en parallèle (Voc < 85 V).
+
+| Règle | Seuil (`config.h`) | Détection |
+| --- | --- | --- |
+| chute brutale d'un cycle à l'autre : de ≥ `SOLAR_DROP_FROM_V` (15 V) à < `SOLAR_PRESENT_V` (2 V). Un crépuscule prend des dizaines de minutes. | | ≈ 30 s (+ 3 cycles d'anti-rebond), à toute heure |
+| < 2 V en journée (`SOLAR_DAY_START_HOUR` 8 h à `SOLAR_DAY_END_HOUR` 16 h, RTC valide) | `SOLAR_DAY_ABSENT_MS` (2 min) | panneau débranché la nuit ou au démarrage : vers 8 h 02 |
+| < 2 V sans interruption, quelle que soit l'heure | `SOLAR_DARK_MAX_MS` (16 h) | secours si la RTC est invalide |
+| retour : ≥ 2 V | 3 cycles | ≈ 30 s de jour |
+
+Le D2C solaire « absent » porte alors le défaut `NONE` (capteur sain, pas de tension). Une mesure invalide intermédiaire ne compte pas comme chute brutale. Limite : un panneau débranché **la nuit** n'est connu que le lendemain matin. `SOLAR_VOLTAGE_RULE_ENABLED 0` revient à l'ancien comportement (seul un capteur muet rend le solaire absent).
+
+**À valider au banc** : panneaux débranchés, PowerPlay branché, `[V2 SOL] V=` doit rester sous 1 V (le PowerPlay ne doit pas renvoyer de tension sur son entrée PV).
+
+**Indicateurs locaux** : la décision « panneau branché » est calculée une seule fois par cycle (`solarPanelConnected()` dans `iot_box.ino`) et partagée par D2C et par l'alerte locale. Panneau débranché pendant 3 cycles → `[ALERT] sol=1`, LED d'alerte en avertissement et deux bips (une seule fois, au changement d'état). Différence assumée : l'alerte locale s'éteint dès la première mesure ≥ 2 V, le D2C « retrouvé » attend 3 cycles et le délai minimal.
+
+## 2 ter. LED bleue (COMM) en production SMS
+
+| LED | État |
+| --- | --- |
+| fixe | réseau GSM trouvé (`+CREG` enregistré), aucun envoi en cours |
+| 1 s allumée / 1 s éteinte (`COMM_SLOW_BLINK_MS`) | recherche du réseau |
+| clignotement rapide, 150 ms (`COMM_FAST_BLINK_MS`) | SMS en cours d'envoi (`AT+CMGS` jusqu'à `OK` ou échec) |
+| éteinte | modem non configuré (`GSM_HARDWARE_CONFIGURED 0`) |
+
+Une file NVS non vide en attente de retry ne fait plus clignoter la LED : seul l'envoi réel le fait. Les défauts (file, provisionnement) restent signalés par la LED d'alerte (`[ALERT] sms=1`).
 
 ## 3. GSM et coupures réseau
 
@@ -84,6 +112,10 @@ Le GSM ne peut pas annoncer sa propre perte. Le D2C « GSM perdu » est créé p
 | `AC_LOST_VOLTAGE_V` | 50.0 |
 | `GPS_LOST_AFTER_MS` / `GSM_LOST_AFTER_MS` | 120000 |
 | `GSM_SIGNAL_QUERY_INTERVAL_MS` / `GSM_SIGNAL_MAX_AGE_MS` | 60000 / 300000 |
+| `SOLAR_VOLTAGE_RULE_ENABLED` | 1 |
+| `SOLAR_PRESENT_V` / `SOLAR_DROP_FROM_V` | 2.0 / 15.0 V |
+| `SOLAR_DAY_ABSENT_MS` / `SOLAR_DARK_MAX_MS` | 120000 / 57600000 (16 h) |
+| `SOLAR_DAY_START_HOUR` / `SOLAR_DAY_END_HOUR` | 8 / 16 (heure locale RTC) |
 
 Tous ont un `#ifndef` et un `static_assert`. D2C n'existe que dans le profil `SMS_PRODUCTION` ; MQTT_TEST et HTTP_TEST compilent avec des stubs.
 
@@ -93,7 +125,7 @@ Tous ont un `#ifndef` et un `static_assert`. D2C n'existe que dans le profil `SM
 python tests\d2c\run_tests.py
 ```
 
-Codec (vecteurs, HMAC, bornes, ≤ 160 septets), file NVS, `AT+CSQ`, moniteur (anti-rebond, délai minimal, démarrage, solaire de nuit, oscillation, GPS, GSM perdu/retrouvé, file refusée, débordement de `millis()`).
+Codec (vecteurs, HMAC, bornes, ≤ 160 septets), file NVS, `AT+CSQ`, moniteur (anti-rebond, délai minimal, démarrage, solaire de nuit, oscillation, GPS, GSM perdu/retrouvé, file refusée, débordement de `millis()`), panneau solaire (nuit de 12 h sans alerte, chute brutale, débranché la nuit, secours 16 h, trou de mesure, chaîne complète jusqu'au D2C).
 
 ```powershell
 python tests\d2c\check_gateway_d2c.py --gateway-root ..\DJUA_SMS

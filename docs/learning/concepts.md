@@ -172,3 +172,63 @@ compiler sur PC (MSVC) et rejouer des scénarios de plusieurs heures en une seco
 
 **Exemple du projet :** `monitorComponents()` construit un `ComponentSample`, puis
 appelle `update()` ; `acknowledge()` n'est appelé que si la file NVS a accepté le SMS.
+
+## Observabilité : ce qu'un capteur peut prouver
+
+**Rencontré dans :** page web « Intégrité du kit », règle `SolarPresence`.
+
+**Pourquoi il existe ici :** la box est intercalée sur chaque câble (IN → shunt INA → OUT).
+Le shunt est un fil : IN et OUT sont toujours à la même tension. La box ne voit que la
+tension de celui qui « pousse » sur la ligne et le courant qui passe.
+
+**À retenir :** avant de promettre un état (« débranché »), chercher une mesure qui
+**diffère toujours** entre les deux cas. Batterie absente : 0 V au lieu de 22 V, prouvable.
+Appareil débranché ou éteint : 0 A dans les deux cas, impossible à distinguer — c'est au
+serveur, avec le contexte, de l'interpréter.
+
+**Exemple du projet :** « Onduleur » et « Sortie AC » de la page web sont la même ligne
+mesurée par le PZEM : la tension dit « onduleur présent », la puissance dit « charge qui consomme ».
+
+## Signature physique (tension PV)
+
+**Rencontré dans :** `SolarPresence` (`src/status/component_monitor.cpp`).
+
+**Pourquoi il existe ici :** branché ou débranché, un panneau donne 0 V la nuit. Mais de
+jour, même couvert, un panneau branché garde des dizaines de volts : les nuages font
+baisser le courant, pas la tension. Et un coucher de soleil fait chuter la tension en
+dizaines de minutes, un débranchement en une seconde.
+
+**À retenir :** la **vitesse** d'un changement est une information. Chute brutale → débranché
+(≈ 30 s) ; sombre en pleine journée → débranché (2 min) ; la nuit → impossible à savoir, on
+attend le matin. Une règle « 0 W » aurait donné de fausses alertes à chaque nuage.
+
+**Exemple du projet :** test « chute brutale » : 38 V puis 0,1 V au cycle suivant → absent,
+même sans horloge.
+
+## Source unique de vérité
+
+**Rencontré dans :** `solarPanelConnected()` (`iot_box.ino`), utilisée par `recordV2SensorStatus()`
+(LED/buzzer) et `monitorComponents()` (D2C).
+
+**Pourquoi il existe ici :** si l'alerte locale et le SMS calculaient chacun « panneau branché »
+de leur côté, ils finiraient par diverger : le technicien verrait la box au vert pendant que
+la page web dit « débranché ». `SolarPresence` garde aussi un historique (tension précédente) :
+l'appeler deux fois par cycle fausserait la détection de chute brutale.
+
+**À retenir :** une décision = un seul endroit qui la calcule, plusieurs consommateurs qui la lisent.
+
+**Exemple du projet :** dans `sampleWindow()`, `const bool solarConnected = solarPanelConnected(...)`
+est passé aux deux fonctions.
+
+## Indicateur d'état : montrer ce qui se passe, pas ce qui attend
+
+**Rencontré dans :** LED bleue, `updateSMSDeviceStatus()` (`src/status/device_status.cpp`).
+
+**Pourquoi il existe ici :** avant, la LED clignotait vite dès qu'un SMS attendait dans la file,
+même pendant les minutes d'attente entre deux retries. Maintenant elle clignote vite seulement
+pendant l'envoi réel (`AT+CMGS` en cours : `scheduler.activeIndex() >= 0`).
+
+**À retenir :** une LED a peu d'états ; chaque état doit répondre à une seule question visible
+par le technicien (réseau ? envoi ?). Les défauts ont leur propre LED (alerte).
+
+**Exemple du projet :** fixe = réseau trouvé, 1 s = recherche, 150 ms = envoi.

@@ -323,7 +323,8 @@ static_assert((RTC_SYNC_ENABLED == 0 || RTC_SYNC_ENABLED == 1) &&
 #define SYSTEM_BOOT_BLINK_MS 200UL
 #define SYSTEM_HEARTBEAT_PERIOD_MS 2000UL
 #define SYSTEM_HEARTBEAT_ON_MS 100UL
-#define COMM_SLOW_BLINK_MS 500UL
+// LED COMM : lente (1 s allumee / 1 s eteinte) = recherche reseau.
+#define COMM_SLOW_BLINK_MS 1000UL
 #define COMM_FAST_BLINK_MS 150UL
 #define ALERT_WARNING_BLINK_MS 500UL
 #define ALERT_CRITICAL_BLINK_MS 150UL
@@ -386,6 +387,40 @@ static_assert((RTC_SYNC_ENABLED == 0 || RTC_SYNC_ENABLED == 1) &&
 #ifndef GSM_SIGNAL_MAX_AGE_MS
 #define GSM_SIGNAL_MAX_AGE_MS 300000UL
 #endif
+// Panneau solaire juge sur la tension PV (0 = ancien comportement : seul un
+// capteur muet rend le solaire absent). Hypothese a valider au banc : sans
+// panneau, le PowerPlay ne renvoie pas de tension sur l'entree PV.
+#ifndef SOLAR_VOLTAGE_RULE_ENABLED
+#define SOLAR_VOLTAGE_RULE_ENABLED 1
+#endif
+#ifndef SOLAR_PRESENT_V
+#define SOLAR_PRESENT_V 2.0F
+#endif
+#ifndef SOLAR_DROP_FROM_V
+#define SOLAR_DROP_FROM_V 15.0F
+#endif
+#ifndef SOLAR_DAY_ABSENT_MS
+#define SOLAR_DAY_ABSENT_MS 120000UL
+#endif
+#ifndef SOLAR_DARK_MAX_MS
+#define SOLAR_DARK_MAX_MS 57600000UL
+#endif
+// Plage horaire locale (RTC, GMT+1) ou un panneau branche donne forcement du courant.
+#ifndef SOLAR_DAY_START_HOUR
+#define SOLAR_DAY_START_HOUR 8
+#endif
+#ifndef SOLAR_DAY_END_HOUR
+#define SOLAR_DAY_END_HOUR 16
+#endif
+static_assert(SOLAR_VOLTAGE_RULE_ENABLED == 0 || SOLAR_VOLTAGE_RULE_ENABLED == 1,
+              "SOLAR_VOLTAGE_RULE_ENABLED doit valoir 0 ou 1");
+static_assert(SOLAR_PRESENT_V > 0 && SOLAR_DROP_FROM_V > SOLAR_PRESENT_V &&
+              SOLAR_DROP_FROM_V < SOLAR_MAX_BUS_V, "Seuils de tension solaire incoherents");
+static_assert(SOLAR_DAY_ABSENT_MS >= ELECTRICAL_SAMPLE_INTERVAL_MS &&
+              SOLAR_DARK_MAX_MS >= 13UL * 3600000UL && SOLAR_DARK_MAX_MS <= 86400000UL,
+              "SOLAR_DARK_MAX_MS doit depasser une nuit (13 h) et rester sous 24 h");
+static_assert(SOLAR_DAY_START_HOUR >= 0 && SOLAR_DAY_START_HOUR < SOLAR_DAY_END_HOUR &&
+              SOLAR_DAY_END_HOUR <= 24, "Plage horaire solaire invalide");
 static_assert(COMPONENT_MONITOR_ENABLED == 0 || COMPONENT_MONITOR_ENABLED == 1,
               "COMPONENT_MONITOR_ENABLED doit valoir 0 ou 1");
 static_assert(COMPONENT_LOST_CYCLES >= 1 && COMPONENT_LOST_CYCLES <= 100 &&

@@ -395,6 +395,7 @@ bool isSMSHardwareConfigured() { return io.open; }
 bool isSMSHealthy() { return healthy && millis() - lastSubmit < 3UL * D2_PERIOD_SECONDS * 1000UL; }
 bool isSMSFaulted() { return queueFault || (journal.state() != djua::D2State::Ready); }
 bool hasPendingSMS() { return journal.count() > 0; }
+bool isSMSSending() { return scheduler.activeIndex() >= 0; }
 djua::D2State smsProvisioningState() { return journal.state(); }
 bool requestGsmTime(uint32_t now) {
     return modem.ready() && !modem.busy() && journal.count() == 0 &&
@@ -419,6 +420,7 @@ bool isSMSHardwareConfigured() { return false; }
 bool isSMSHealthy() { return false; }
 bool isSMSFaulted() { return false; }
 bool hasPendingSMS() { return false; }
+bool isSMSSending() { return false; }
 djua::D2State smsProvisioningState() { return djua::D2State::Unprovisioned; }
 bool requestGsmTime(uint32_t) { return false; }
 bool getGsmTimeIfAvailable(djua::ModemTime&) { return false; }

@@ -8,6 +8,21 @@ from app import main
 
 
 class MqttContractTests(unittest.TestCase):
+    def test_subscription_health_and_custom_gateway_prefix(self):
+        client = SimpleNamespace(subscribe=lambda topic, qos: (0, 1))
+        with main.state_lock:
+            previous = main.mqtt_state.copy()
+        self.addCleanup(main.mqtt_state.update, previous)
+        main.on_connect(client, None, None, 0, None)
+        self.assertFalse(main.health()["mqtt"]["subscribed"])
+        main.on_subscribe(client, None, 1, [SimpleNamespace(is_failure=True)], None)
+        self.assertFalse(main.health()["mqtt"]["subscribed"])
+        main.on_subscribe(client, None, 1, [SimpleNamespace(is_failure=False)], None)
+        self.assertTrue(main.health()["mqtt"]["subscribed"])
+        self.assertEqual(main.message_type_for("djua/site/test/KIT/components/events"), "component_event")
+        main.on_disconnect(client, None, None, 0, None)
+        self.assertFalse(main.health()["mqtt"]["subscribed"])
+
     def setUp(self) -> None:
         with main.state_lock:
             main.latest_telemetry_by_device.clear()

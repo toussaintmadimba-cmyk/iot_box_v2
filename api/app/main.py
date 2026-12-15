@@ -8,36 +8,48 @@ import asyncio
 import json
 import logging
 import os
+import sqlite3
 import threading
 from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import paho.mqtt.client as mqtt
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
+from .dashboard import DashboardStore, dashboard_view, load_installations
+
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("djua-api")
 
-MQTT_BROKER_HOST = os.getenv("MQTT_BROKER_HOST", "test.mosquitto.org")
-MQTT_BROKER_PORT = int(os.getenv("MQTT_BROKER_PORT", "1883"))
+MQTT_BROKER_HOST = os.getenv("MQTT_BROKER_HOST") or os.getenv("MQTT_HOST") or "test.mosquitto.org"
+MQTT_TLS = os.getenv("MQTT_TLS", "false").lower() in {"true", "1", "yes"}
+MQTT_BROKER_PORT = int(os.getenv("MQTT_BROKER_PORT") or os.getenv("MQTT_PORT") or (8883 if MQTT_TLS else 1883))
+MQTT_PREFIX = os.getenv("MQTT_TOPIC_PREFIX", "djua/test").strip("/")
 # Subscribe to every structured data channel emitted by each device:
-# telemetry, geofence snapshots, and geofence events.
-MQTT_TOPIC = os.getenv("MQTT_TOPIC", "djua/test/+/#")
+# telemetry, geofence snapshots and events, and component events.
+MQTT_TOPIC = os.getenv("MQTT_TOPIC") or f"{MQTT_PREFIX}/+/#"
 HISTORY_LIMIT = int(os.getenv("TELEMETRY_HISTORY_LIMIT", "500"))
+DASHBOARD_DB_PATH = Path(os.getenv(
+    "DJUA_DASHBOARD_DB", str(Path(__file__).resolve().parents[1] / ".data" / "dashboard.sqlite3")
+))
+dashboard_store: DashboardStore | None = None
+installations: dict[str, dict[str, Any]] = {}
 
 state_lock = threading.Lock()
 latest_telemetry_by_device: dict[str, dict[str, Any]] = {}
 latest_geofence_by_device: dict[str, dict[str, Any]] = {}
 history: deque[dict[str, Any]] = deque(maxlen=HISTORY_LIMIT)
-mqtt_state = {"connected": False, "last_error": None}
+mqtt_state = {"connected": False, "subscribed": False, "last_error": None}
 message_sequence = 0
 
 MESSAGE_TYPE_TELEMETRY = "telemetry"
 MESSAGE_TYPE_GEOFENCE = "geofence"
 MESSAGE_TYPE_GEOFENCE_EVENT = "geofence_event"
+MESSAGE_TYPE_COMPONENT_EVENT = "component_event"
 
 
 def utc_now() -> str:
@@ -51,18 +63,22 @@ def device_id_for(topic: str, payload: dict[str, Any]) -> str:
         return kit_id
 
     parts = topic.split("/")
+    if parts[-2:] in (["geofence", "events"], ["components", "events"]) and len(parts) >= 4:
+        return parts[-3]
     return parts[-2] if len(parts) >= 2 else "unknown"
 
 
 def message_type_for(topic: str) -> str | None:
     """Return the known device-data type represented by an MQTT topic."""
     parts = topic.split("/")
-    if len(parts) == 4 and parts[-1] == "telemetry":
+    if len(parts) >= 2 and parts[-1] == "telemetry":
         return MESSAGE_TYPE_TELEMETRY
-    if len(parts) == 4 and parts[-1] == "geofence":
+    if len(parts) >= 2 and parts[-1] == "geofence":
         return MESSAGE_TYPE_GEOFENCE
-    if len(parts) == 5 and parts[-2:] == ["geofence", "events"]:
+    if len(parts) >= 3 and parts[-2:] == ["geofence", "events"]:
         return MESSAGE_TYPE_GEOFENCE_EVENT
+    if len(parts) >= 3 and parts[-2:] == ["components", "events"]:
+        return MESSAGE_TYPE_COMPONENT_EVENT
     return None
 
 
@@ -77,13 +93,28 @@ def on_connect(
         message = f"MQTT connection refused: {reason_code}"
         logger.error(message)
         with state_lock:
-            mqtt_state.update(connected=False, last_error=message)
+            mqtt_state.update(connected=False, subscribed=False, last_error=message)
         return
 
-    client.subscribe(MQTT_TOPIC, qos=0)
-    logger.info("Subscribed to MQTT topic %s", MQTT_TOPIC)
+    result, _ = client.subscribe(MQTT_TOPIC, qos=1)
     with state_lock:
-        mqtt_state.update(connected=True, last_error=None)
+        mqtt_state.update(connected=True, subscribed=False,
+                          last_error=mqtt.error_string(result) if result else None)
+
+
+def on_subscribe(_client, _userdata, _mid, reason_codes, _properties) -> None:
+    failure = next((code for code in reason_codes if code.is_failure), None)
+    with state_lock:
+        mqtt_state.update(subscribed=failure is None, last_error=str(failure) if failure else None)
+    if failure is not None:
+        logger.error("MQTT subscription refused for %s: %s", MQTT_TOPIC, failure)
+    else:
+        logger.info("Subscribed to MQTT topic %s", MQTT_TOPIC)
+
+
+def on_connect_fail(_client, _userdata) -> None:
+    with state_lock:
+        mqtt_state.update(connected=False, subscribed=False, last_error="MQTT connection failed")
 
 
 def on_disconnect(
@@ -97,7 +128,7 @@ def on_disconnect(
     if message:
         logger.warning(message)
     with state_lock:
-        mqtt_state.update(connected=False, last_error=message)
+        mqtt_state.update(connected=False, subscribed=False, last_error=message)
 
 
 def on_message(_client: mqtt.Client, _userdata: Any, message: mqtt.MQTTMessage) -> None:
@@ -120,8 +151,18 @@ def on_message(_client: mqtt.Client, _userdata: Any, message: mqtt.MQTTMessage) 
     if not isinstance(payload, dict):
         logger.warning("Ignored JSON payload that was not an object on %s", message.topic)
         return
+    if message_type == MESSAGE_TYPE_COMPONENT_EVENT and (
+        payload.get("protocol") != "D2C" or type(payload.get("sequence")) is not int
+        or not 1 <= payload["sequence"] <= 0xFFFFFFFF
+        or not isinstance(payload.get("components"), dict)
+    ):
+        logger.warning("Ignored invalid D2C payload on %s", message.topic)
+        return
 
     device_id = device_id_for(message.topic, payload)
+    if device_id != device_id_for(message.topic, {}):
+        logger.warning("Ignored kit ID mismatch on %s", message.topic)
+        return
     record = {
         "device_id": device_id,
         "topic": message.topic,
@@ -129,6 +170,17 @@ def on_message(_client: mqtt.Client, _userdata: Any, message: mqtt.MQTTMessage) 
         "received_at": utc_now(),
         "data": payload,
     }
+
+    if dashboard_store is not None:
+        stored_record = record
+        if message_type in {MESSAGE_TYPE_GEOFENCE, MESSAGE_TYPE_GEOFENCE_EVENT}:
+            stored_record = {**record, "message_type": "location"}
+        try:
+            dashboard_store.ingest(stored_record)
+        except sqlite3.Error:
+            logger.exception("Could not persist dashboard data for %s", device_id)
+    if message_type == MESSAGE_TYPE_COMPONENT_EVENT:
+        return
 
     with state_lock:
         message_sequence += 1
@@ -143,13 +195,19 @@ def on_message(_client: mqtt.Client, _userdata: Any, message: mqtt.MQTTMessage) 
 
 
 def make_mqtt_client() -> mqtt.Client:
-    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="djua-telemetry-api")
+    client_id = os.getenv("DJUA_API_MQTT_CLIENT_ID", "")
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id,
+                         clean_session=not bool(client_id))
+    if MQTT_TLS:
+        client.tls_set(ca_certs=os.getenv("MQTT_CA_FILE") or None)
     username = os.getenv("MQTT_USERNAME")
     password = os.getenv("MQTT_PASSWORD")
     if username:
         client.username_pw_set(username, password)
 
     client.on_connect = on_connect
+    client.on_connect_fail = on_connect_fail
+    client.on_subscribe = on_subscribe
     client.on_disconnect = on_disconnect
     client.on_message = on_message
     client.reconnect_delay_set(min_delay=1, max_delay=30)
@@ -161,12 +219,19 @@ mqtt_client = make_mqtt_client()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    global dashboard_store, installations
+    installations = load_installations(os.getenv("DJUA_INSTALLATIONS_FILE"))
+    dashboard_store = DashboardStore(DASHBOARD_DB_PATH)
+    dashboard_store.initialize()
     logger.info("Starting MQTT client for %s:%s", MQTT_BROKER_HOST, MQTT_BROKER_PORT)
     mqtt_client.connect_async(MQTT_BROKER_HOST, MQTT_BROKER_PORT, keepalive=60)
     mqtt_client.loop_start()
-    yield
-    mqtt_client.loop_stop()
-    mqtt_client.disconnect()
+    try:
+        yield
+    finally:
+        mqtt_client.disconnect()
+        mqtt_client.loop_stop()
+        dashboard_store = None
 
 
 app = FastAPI(
@@ -200,20 +265,34 @@ def health() -> dict[str, Any]:
 
 @app.get("/devices")
 def devices() -> list[dict[str, Any]]:
+    stored = dashboard_store.devices() if dashboard_store is not None else {}
     with state_lock:
-        device_ids = set(latest_telemetry_by_device) | set(latest_geofence_by_device)
+        device_ids = set(latest_telemetry_by_device) | set(latest_geofence_by_device) | set(stored) | set(installations)
         return [
             {
                 "device_id": device_id,
                 "last_telemetry_at": latest_telemetry_by_device.get(device_id, {}).get(
-                    "received_at"
+                    "received_at", stored.get(device_id, {}).get("telemetry")
                 ),
                 "last_geofence_at": latest_geofence_by_device.get(device_id, {}).get(
-                    "received_at"
+                    "received_at", stored.get(device_id, {}).get("location")
                 ),
             }
             for device_id in sorted(device_ids)
         ]
+
+
+@app.get("/devices/{device_id}/dashboard")
+def device_dashboard(device_id: str, days: int = Query(default=30, ge=1, le=30)) -> dict[str, Any]:
+    """Summary for the Djua installation overview, diagnostics, and component table."""
+    if dashboard_store is None:
+        raise HTTPException(status_code=503, detail="Dashboard storage is unavailable.")
+    snapshot = dashboard_view(
+        dashboard_store, device_id, installations.get(device_id), datetime.now(timezone.utc), days
+    )
+    if snapshot is None:
+        raise HTTPException(status_code=404, detail="Unknown device.")
+    return snapshot
 
 
 @app.get("/devices/{device_id}/telemetry/latest")
